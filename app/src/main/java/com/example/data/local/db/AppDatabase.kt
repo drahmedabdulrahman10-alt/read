@@ -1,0 +1,137 @@
+package com.example.data.local.db
+
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.RoomDatabase
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface TextProgressDao {
+    @Query("SELECT * FROM text_progress")
+    fun observeAll(): Flow<List<TextProgressEntity>>
+
+    @Query("SELECT * FROM text_progress WHERE textId = :textId")
+    suspend fun getById(textId: String): TextProgressEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: TextProgressEntity)
+
+    @Query("DELETE FROM text_progress")
+    suspend fun clearAll()
+}
+
+@Dao
+interface ReadingAttemptLogDao {
+    @Query("SELECT * FROM reading_attempt_logs ORDER BY timestamp DESC")
+    fun observeAll(): Flow<List<ReadingAttemptLogEntity>>
+
+    @Query("SELECT * FROM reading_attempt_logs ORDER BY timestamp DESC")
+    suspend fun getAllSnapshot(): List<ReadingAttemptLogEntity>
+
+    @Query("SELECT * FROM reading_attempt_logs WHERE id = :id")
+    suspend fun getById(id: Long): ReadingAttemptLogEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: ReadingAttemptLogEntity): Long
+
+    @Query("UPDATE reading_attempt_logs SET perWordResultJson = :perWordResultJson, overriddenCount = :overriddenCount, overriddenWordsJson = :overriddenWordsJson WHERE id = :id")
+    suspend fun updateOverride(
+        id: Long,
+        perWordResultJson: String,
+        overriddenCount: Int,
+        overriddenWordsJson: String
+    )
+
+    @Query("SELECT COALESCE(SUM(overriddenCount), 0) FROM reading_attempt_logs")
+    fun observeTotalReadingOverrides(): Flow<Int>
+
+    @Query("DELETE FROM reading_attempt_logs")
+    suspend fun clearAll()
+}
+
+@Dao
+interface ReadingSessionSummaryDao {
+    @Query("SELECT * FROM reading_session_summaries ORDER BY timestamp ASC")
+    fun observeAll(): Flow<List<ReadingSessionSummaryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: ReadingSessionSummaryEntity)
+
+    @Query("DELETE FROM reading_session_summaries")
+    suspend fun clearAll()
+}
+
+@Dao
+interface DictationMistakeDao {
+    @Query("SELECT * FROM dictation_mistakes ORDER BY timestamp DESC")
+    fun observeAll(): Flow<List<DictationMistakeEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: DictationMistakeEntity): Long
+
+    @Query("UPDATE dictation_mistakes SET wasOverridden = 1 WHERE id = :id")
+    suspend fun markOverridden(id: Long)
+
+    @Query("SELECT COUNT(*) FROM dictation_mistakes WHERE wasOverridden = 1")
+    fun observeTotalDictationOverrides(): Flow<Int>
+
+    @Query("DELETE FROM dictation_mistakes")
+    suspend fun clearAll()
+}
+
+@Dao
+interface WordBankDao {
+    @Query("SELECT * FROM word_bank ORDER BY wrongCount DESC, lastSeenTimestamp DESC")
+    fun observeAll(): Flow<List<WordBankEntity>>
+
+    @Query("SELECT * FROM word_bank WHERE word = :word")
+    suspend fun getByWord(word: String): WordBankEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: WordBankEntity)
+
+    @Query("DELETE FROM word_bank WHERE word = :word")
+    suspend fun deleteByWord(word: String)
+
+    @Query("DELETE FROM word_bank")
+    suspend fun clearAll()
+}
+
+@Dao
+interface DailyPracticeDao {
+    @Query("SELECT * FROM daily_practice ORDER BY dateIso DESC LIMIT 14")
+    fun observeLast14Days(): Flow<List<DailyPracticeEntity>>
+
+    @Query("SELECT * FROM daily_practice WHERE dateIso = :dateIso")
+    suspend fun getByDate(dateIso: String): DailyPracticeEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: DailyPracticeEntity)
+
+    @Query("DELETE FROM daily_practice")
+    suspend fun clearAll()
+}
+
+@Database(
+    entities = [
+        TextProgressEntity::class,
+        ReadingAttemptLogEntity::class,
+        ReadingSessionSummaryEntity::class,
+        DictationMistakeEntity::class,
+        WordBankEntity::class,
+        DailyPracticeEntity::class
+    ],
+    version = 1,
+    exportSchema = false
+)
+abstract class AppDatabase : RoomDatabase() {
+    abstract fun textProgressDao(): TextProgressDao
+    abstract fun readingAttemptLogDao(): ReadingAttemptLogDao
+    abstract fun readingSessionSummaryDao(): ReadingSessionSummaryDao
+    abstract fun dictationMistakeDao(): DictationMistakeDao
+    abstract fun wordBankDao(): WordBankDao
+    abstract fun dailyPracticeDao(): DailyPracticeDao
+}

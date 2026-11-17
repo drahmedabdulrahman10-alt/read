@@ -1,0 +1,372 @@
+package com.example.data.local
+
+import android.content.Context
+import com.example.data.local.db.AppDatabase
+import com.example.data.local.db.DailyPracticeEntity
+import com.example.data.local.db.DictationMistakeEntity
+import com.example.data.local.db.ReadingAttemptLogEntity
+import com.example.data.local.db.ReadingSessionSummaryEntity
+import com.example.data.local.db.TextProgressEntity
+import com.example.data.local.db.WordBankEntity
+import com.example.data.seed.SeedRepository
+import com.example.domain.model.DictationCategory
+import com.example.domain.model.DictationInputMethod
+import com.example.domain.model.DictationMode
+import com.example.domain.model.MasteryConfig
+import com.example.domain.model.SpeechEngineMode
+import com.example.domain.model.StoryText
+import com.example.domain.model.WordResult
+import com.squareup.moshi.JsonClass
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+@JsonClass(generateAdapter = true)
+data class LabAttemptExportItem(
+    val id: Long,
+    val timestampIso: String,
+    val textId: String,
+    val sentenceId: String,
+    val expectedSentence: String,
+    val engineMode: String,
+    val deviceTranscript: String?,
+    val geminiTranscript: String?,
+    val alternatives: List<String>,
+    val perWordResults: List<WordResult>,
+    val extraWords: List<String>,
+    val durationMs: Long,
+    val overriddenCount: Int,
+    val overriddenWords: List<String>,
+    val wavFileName: String?,
+    val engineNote: String?
+)
+
+@JsonClass(generateAdapter = true)
+data class LabExportPayload(
+    val exportedAtIso: String,
+    val totalAttempts: Int,
+    val attempts: List<LabAttemptExportItem>
+)
+
+data class DayPracticeUi(
+    val dateIso: String,
+    val shortLabel: String,
+    val minutes: Float
+)
+
+class AppRepository(
+    private val context: Context,
+    private val db: AppDatabase,
+    private val seedRepository: SeedRepository,
+    private val moshi: Moshi = Moshi.Builder().add(KotlinJsonAdapterFactory()).build()
+) {
+    private val wordResultListType = Types.newParameterizedType(List::class.java, WordResult::class.java)
+    private val stringListType = Types.newParameterizedType(List::class.java, String::class.java)
+
+    val allTexts: List<StoryText> get() = seedRepository.getAllTexts()
+
+    fun getTextById(id: String): StoryText? = seedRepository.getTextById(id)
+
+    fun observeProgressMap(): Flow<Map<String, TextProgressEntity>> =
+        db.textProgressDao().observeAll().map { list -> list.associateBy { it.textId } }
+
+    fun observeUnlockedLevels(): Flow<Set<Int>> = observeProgressMap().map { progressMap ->
+        val unlocked = mutableSetOf(1)
+        val level1Texts = seedRepository.getTextsForLevel(1)
+        if (level1Texts.isNotEmpty() && level1Texts.all { progressMap[it.id]?.passedReading == true }) {
+            unlocked.add(2)
+        }
+        val level2Texts = seedRepository.getTextsForLevel(2)
+        if (unlocked.contains(2) && level2Texts.isNotEmpty() && level2Texts.all { progressMap[it.id]?.passedReading == true }) {
+            unlocked.add(3)
+        }
+        unlocked
+    }
+
+    fun observeTodayMinutes(): Flow<Int> = db.dailyPracticeDao().observeLast14Days().map { list ->
+        val today = todayIso()
+        val seconds = list.firstOrNull { it.dateIso == today }?.secondsPractised ?: 0
+        seconds / 60
+    }
+
+    fun observeLast14DaysPractice(): Flow<List<DayPracticeUi>> =
+        db.dailyPracticeDao().observeLast14Days().map { rows ->
+            val byDate = rows.associateBy { it.dateIso }
+            val sdfIso = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val sdfShort = SimpleDateFormat("d/M", Locale("ar"))
+            val cal = Calendar.getInstance()
+            cal.add(Calendar.DAY_OF_YEAR, -13)
+            (0 until 14).map {
+                val iso = sdfIso.format(cal.time)
+                val shortLabel = sdfShort.format(cal.time)
+                val seconds = byDate[iso]?.secondsPractised ?: 0
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+                DayPracticeUi(
+                    dateIso = iso,
+                    shortLabel = shortLabel,
+                    minutes = seconds / 60f
+                )
+            }
+        }
+
+    fun observeReadingSummaries(): Flow<List<ReadingSessionSummaryEntity>> =
+        db.readingSessionSummaryDao().observeAll()
+
+    fun observeDictationMistakes(): Flow<List<DictationMistakeEntity>> =
+        db.dictationMistakeDao().observeAll()
+
+    fun observeWordBank(): Flow<List<WordBankEntity>> =
+        db.wordBankDao().observeAll()
+
+    fun observeTotalOverrides(): Flow<Int> = combine(
+        db.readingAttemptLogDao().observeTotalReadingOverrides(),
+        db.dictationMistakeDao().observeTotalDictationOverrides()
+    ) { r, d -> r + d }
+
+    fun observeLabAttempts(): Flow<List<ReadingAttemptLogEntity>> =
+        db.readingAttemptLogDao().observeAll()
+
+    suspend fun addPracticeSeconds(seconds: Int) {
+        if (seconds <= 0) return
+        val today = todayIso()
+        val existing = db.dailyPracticeDao().getByDate(today)
+        val total = (existing?.secondsPractised ?: 0) + seconds
+        db.dailyPracticeDao().upsert(DailyPracticeEntity(dateIso = today, secondsPractised = total))
+    }
+
+    suspend fun logReadingAttempt(
+        textId: String,
+        sentenceId: String,
+        expectedSentence: String,
+        engineMode: SpeechEngineMode,
+        deviceTranscript: String?,
+        geminiTranscript: String?,
+        alternatives: List<String>,
+        wordResults: List<WordResult>,
+        extraWords: List<String>,
+        durationMs: Long,
+        wavFileName: String?,
+        engineNote: String?
+    ): Long {
+        val wordAdapter = moshi.adapter<List<WordResult>>(wordResultListType)
+        val strAdapter = moshi.adapter<List<String>>(stringListType)
+        return db.readingAttemptLogDao().insert(
+            ReadingAttemptLogEntity(
+                timestamp = System.currentTimeMillis(),
+                textId = textId,
+                sentenceId = sentenceId,
+                expectedSentence = expectedSentence,
+                engineMode = engineMode.name,
+                deviceTranscript = deviceTranscript,
+                geminiTranscript = geminiTranscript,
+                alternativesJson = strAdapter.toJson(alternatives),
+                perWordResultJson = wordAdapter.toJson(wordResults),
+                extraWordsJson = strAdapter.toJson(extraWords),
+                durationMs = durationMs,
+                overriddenCount = 0,
+                overriddenWordsJson = strAdapter.toJson(emptyList()),
+                wavFileName = wavFileName,
+                engineNote = engineNote
+            )
+        )
+    }
+
+    suspend fun updateAttemptOverride(
+        attemptId: Long,
+        updatedWords: List<WordResult>,
+        overriddenWord: String
+    ) {
+        val existing = db.readingAttemptLogDao().getById(attemptId) ?: return
+        val wordAdapter = moshi.adapter<List<WordResult>>(wordResultListType)
+        val strAdapter = moshi.adapter<List<String>>(stringListType)
+        val currentOverridden = runCatching {
+            strAdapter.fromJson(existing.overriddenWordsJson).orEmpty()
+        }.getOrDefault(emptyList()).toMutableList()
+        if (overriddenWord.isNotBlank()) {
+            currentOverridden.add(overriddenWord)
+        }
+        db.readingAttemptLogDao().updateOverride(
+            id = attemptId,
+            perWordResultJson = wordAdapter.toJson(updatedWords),
+            overriddenCount = currentOverridden.size,
+            overriddenWordsJson = strAdapter.toJson(currentOverridden)
+        )
+    }
+
+    suspend fun recordReadingSessionSummary(
+        textId: String,
+        readingNumber: Int,
+        accuracy: Float,
+        wcpm: Float
+    ) {
+        db.readingSessionSummaryDao().insert(
+            ReadingSessionSummaryEntity(
+                timestamp = System.currentTimeMillis(),
+                textId = textId,
+                readingNumber = readingNumber,
+                accuracy = accuracy,
+                wcpm = wcpm
+            )
+        )
+        val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
+        val bestAcc = maxOf(existing.bestAccuracy, accuracy)
+        val bestWcpm = maxOf(existing.bestWcpm, wcpm)
+        val passed = bestAcc >= MasteryConfig.PASS_ACCURACY_THRESHOLD &&
+            existing.questionsAnswered >= MasteryConfig.REQUIRED_QUESTIONS_ANSWERED
+        db.textProgressDao().upsert(
+            existing.copy(
+                bestAccuracy = bestAcc,
+                bestWcpm = bestWcpm,
+                passedReading = passed
+            )
+        )
+    }
+
+    suspend fun recordQuestionsAnswered(textId: String, answeredCount: Int) {
+        val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
+        val updatedCount = maxOf(existing.questionsAnswered, answeredCount)
+        val passed = existing.bestAccuracy >= MasteryConfig.PASS_ACCURACY_THRESHOLD &&
+            updatedCount >= MasteryConfig.REQUIRED_QUESTIONS_ANSWERED
+        db.textProgressDao().upsert(
+            existing.copy(
+                questionsAnswered = updatedCount,
+                passedReading = passed
+            )
+        )
+    }
+
+    suspend fun recordDictationModePassed(textId: String, mode: DictationMode) {
+        val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
+        val modes = existing.passedDictationModesCsv
+            .split(",")
+            .filter { it.isNotBlank() }
+            .toMutableSet()
+        modes.add(mode.name)
+        db.textProgressDao().upsert(
+            existing.copy(passedDictationModesCsv = modes.joinToString(","))
+        )
+    }
+
+    suspend fun logDictationMistake(
+        textId: String,
+        mode: DictationMode,
+        inputMethod: DictationInputMethod,
+        expectedWord: String,
+        typedWord: String,
+        category: DictationCategory
+    ): Long {
+        addWordToBank(
+            word = expectedWord,
+            correctForm = expectedWord,
+            source = "الإملاء",
+            category = category
+        )
+        return db.dictationMistakeDao().insert(
+            DictationMistakeEntity(
+                timestamp = System.currentTimeMillis(),
+                textId = textId,
+                mode = mode.name,
+                inputMethod = inputMethod.name,
+                expectedWord = expectedWord,
+                typedWord = typedWord,
+                categoryName = category.name,
+                wasOverridden = false
+            )
+        )
+    }
+
+    suspend fun overrideDictationMistake(mistakeId: Long) {
+        db.dictationMistakeDao().markOverridden(mistakeId)
+    }
+
+    suspend fun addWordToBank(
+        word: String,
+        correctForm: String,
+        source: String,
+        category: DictationCategory?
+    ) {
+        val clean = word.trim()
+        if (clean.isEmpty()) return
+        val existing = db.wordBankDao().getByWord(clean)
+        val catName = category?.labelAr ?: (existing?.categoryName ?: "قراءة")
+        db.wordBankDao().upsert(
+            WordBankEntity(
+                word = clean,
+                correctForm = correctForm,
+                source = source,
+                categoryName = catName,
+                wrongCount = (existing?.wrongCount ?: 0) + 1,
+                lastSeenTimestamp = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun removeWordFromBank(word: String) {
+        db.wordBankDao().deleteByWord(word)
+    }
+
+    suspend fun resetAllProgress() {
+        db.textProgressDao().clearAll()
+        db.readingAttemptLogDao().clearAll()
+        db.readingSessionSummaryDao().clearAll()
+        db.dictationMistakeDao().clearAll()
+        db.wordBankDao().clearAll()
+        db.dailyPracticeDao().clearAll()
+    }
+
+    fun decodeWordResults(json: String): List<WordResult> {
+        val adapter = moshi.adapter<List<WordResult>>(wordResultListType)
+        return runCatching { adapter.fromJson(json).orEmpty() }.getOrDefault(emptyList())
+    }
+
+    fun decodeStringList(json: String): List<String> {
+        val adapter = moshi.adapter<List<String>>(stringListType)
+        return runCatching { adapter.fromJson(json).orEmpty() }.getOrDefault(emptyList())
+    }
+
+    suspend fun exportLabJsonFile(): File {
+        val rows = db.readingAttemptLogDao().getAllSnapshot()
+        val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        val items = rows.map { row ->
+            LabAttemptExportItem(
+                id = row.id,
+                timestampIso = isoFormat.format(Date(row.timestamp)),
+                textId = row.textId,
+                sentenceId = row.sentenceId,
+                expectedSentence = row.expectedSentence,
+                engineMode = row.engineMode,
+                deviceTranscript = row.deviceTranscript,
+                geminiTranscript = row.geminiTranscript,
+                alternatives = decodeStringList(row.alternativesJson),
+                perWordResults = decodeWordResults(row.perWordResultJson),
+                extraWords = decodeStringList(row.extraWordsJson),
+                durationMs = row.durationMs,
+                overriddenCount = row.overriddenCount,
+                overriddenWords = decodeStringList(row.overriddenWordsJson),
+                wavFileName = row.wavFileName,
+                engineNote = row.engineNote
+            )
+        }
+        val payload = LabExportPayload(
+            exportedAtIso = isoFormat.format(Date()),
+            totalAttempts = items.size,
+            attempts = items
+        )
+        val adapter = moshi.adapter(LabExportPayload::class.java).indent("  ")
+        val dir = File(context.filesDir, "exports").apply { mkdirs() }
+        val file = File(dir, "qiraa_lab_attempts_${System.currentTimeMillis()}.json")
+        file.writeText(adapter.toJson(payload), Charsets.UTF_8)
+        return file
+    }
+
+    private fun todayIso(): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+}

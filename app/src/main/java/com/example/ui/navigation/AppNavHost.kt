@@ -1,0 +1,146 @@
+package com.example.ui.navigation
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.AppContainer
+import com.example.domain.model.DictationInputMethod
+import com.example.domain.model.DictationMode
+import com.example.ui.dictation.DictationSessionScreen
+import com.example.ui.dictation.DictationViewModel
+import com.example.ui.home.HomeScreen
+import com.example.ui.home.HomeViewModel
+import com.example.ui.parent.LabScreen
+import com.example.ui.parent.LabViewModel
+import com.example.ui.parent.ParentAreaScreen
+import com.example.ui.parent.ParentViewModel
+import com.example.ui.reading.ReadingSessionScreen
+import com.example.ui.reading.ReadingViewModel
+
+object Routes {
+    const val HOME = "home"
+    const val READING = "reading/{textId}"
+    const val DICTATION = "dictation/{textId}/{mode}/{method}"
+    const val PARENT = "parent"
+    const val LAB = "lab"
+
+    fun reading(textId: String) = "reading/$textId"
+    fun dictation(textId: String, mode: DictationMode, method: DictationInputMethod) =
+        "dictation/$textId/${mode.name}/${method.name}"
+}
+
+@Composable
+fun AppNavHost(container: AppContainer) {
+    val navController = rememberNavController()
+    val context = LocalContext.current
+
+    NavHost(
+        navController = navController,
+        startDestination = Routes.HOME
+    ) {
+        composable(Routes.HOME) {
+            val vm: HomeViewModel = viewModel(
+                factory = HomeViewModel.Factory(container.repository)
+            )
+            HomeScreen(
+                viewModel = vm,
+                onOpenReading = { textId ->
+                    navController.navigate(Routes.reading(textId))
+                },
+                onOpenDictation = { textId, mode, method ->
+                    navController.navigate(Routes.dictation(textId, mode, method))
+                },
+                onOpenParent = {
+                    navController.navigate(Routes.PARENT)
+                }
+            )
+        }
+
+        composable(
+            route = Routes.READING,
+            arguments = listOf(navArgument("textId") { type = NavType.StringType })
+        ) { backStackEntry ->
+            val textId = backStackEntry.arguments?.getString("textId").orEmpty()
+            val vm: ReadingViewModel = viewModel(
+                factory = ReadingViewModel.Factory(
+                    textId = textId,
+                    repository = container.repository,
+                    settingsDataStore = container.settingsDataStore,
+                    ttsEngine = container.ttsEngine,
+                    audioPlayer = container.audioPlayer,
+                    readingCoordinator = container.readingCoordinator,
+                    aiProvider = container.aiProvider
+                )
+            )
+            ReadingSessionScreen(
+                viewModel = vm,
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = Routes.DICTATION,
+            arguments = listOf(
+                navArgument("textId") { type = NavType.StringType },
+                navArgument("mode") { type = NavType.StringType },
+                navArgument("method") { type = NavType.StringType }
+            )
+        ) { backStackEntry ->
+            val textId = backStackEntry.arguments?.getString("textId").orEmpty()
+            val modeName = backStackEntry.arguments?.getString("mode") ?: DictationMode.COPIED.name
+            val methodName = backStackEntry.arguments?.getString("method") ?: DictationInputMethod.SCREEN.name
+            val mode = DictationMode.entries.firstOrNull { it.name == modeName } ?: DictationMode.COPIED
+            val method = DictationInputMethod.entries.firstOrNull { it.name == methodName }
+                ?: DictationInputMethod.SCREEN
+
+            val vm: DictationViewModel = viewModel(
+                factory = DictationViewModel.Factory(
+                    textId = textId,
+                    mode = mode,
+                    inputMethod = method,
+                    repository = container.repository,
+                    settingsDataStore = container.settingsDataStore,
+                    ttsEngine = container.ttsEngine,
+                    aiProvider = container.aiProvider
+                )
+            )
+            DictationSessionScreen(
+                viewModel = vm,
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(Routes.PARENT) {
+            val vm: ParentViewModel = viewModel(
+                factory = ParentViewModel.Factory(
+                    repository = container.repository,
+                    settingsDataStore = container.settingsDataStore
+                )
+            )
+            ParentAreaScreen(
+                viewModel = vm,
+                onBack = { navController.popBackStack() },
+                onOpenLab = { navController.navigate(Routes.LAB) }
+            )
+        }
+
+        composable(Routes.LAB) {
+            val vm: LabViewModel = viewModel(
+                factory = LabViewModel.Factory(
+                    context = context.applicationContext,
+                    repository = container.repository,
+                    audioPlayer = container.audioPlayer
+                )
+            )
+            LabScreen(
+                viewModel = vm,
+                onBack = { navController.popBackStack() }
+            )
+        }
+    }
+}

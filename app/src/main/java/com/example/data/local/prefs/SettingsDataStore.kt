@@ -1,0 +1,132 @@
+package com.example.data.local.prefs
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.model.GeminiModelsConfig
+import com.example.domain.model.MasteryConfig
+import com.example.domain.model.SpeechEngineMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.appDataStore: DataStore<Preferences> by preferencesDataStore(name = "qiraa_settings")
+
+data class AppSettings(
+    val aiEnabled: Boolean = false,
+    val hasApiKey: Boolean = false,
+    val engineMode: SpeechEngineMode = SpeechEngineMode.DEVICE,
+    val storyTextSizeSp: Float = MasteryConfig.DEFAULT_TEXT_SIZE_SP,
+    val isPinSet: Boolean = false,
+    val modelsConfig: GeminiModelsConfig = GeminiModelsConfig()
+)
+
+class SettingsDataStore(private val context: Context) {
+    private object Keys {
+        val AI_ENABLED = booleanPreferencesKey("ai_enabled")
+        val ENCRYPTED_API_KEY = stringPreferencesKey("encrypted_api_key")
+        val ENGINE_MODE = stringPreferencesKey("engine_mode")
+        val STORY_TEXT_SIZE_SP = floatPreferencesKey("story_text_size_sp")
+        val PARENT_PIN_HASH = stringPreferencesKey("parent_pin_hash")
+        val MODEL_TRANSCRIPTION = stringPreferencesKey("model_transcription")
+        val MODEL_COACH = stringPreferencesKey("model_coach")
+        val MODEL_VISION = stringPreferencesKey("model_vision")
+        val MODEL_IMAGE = stringPreferencesKey("model_image")
+        val MODEL_TTS = stringPreferencesKey("model_tts")
+    }
+
+    val settingsFlow: Flow<AppSettings> = context.appDataStore.data.map { prefs ->
+        val defaults = GeminiModelsConfig()
+        val encryptedKey = prefs[Keys.ENCRYPTED_API_KEY].orEmpty()
+        val engineName = prefs[Keys.ENGINE_MODE] ?: SpeechEngineMode.DEVICE.name
+        val engineMode = SpeechEngineMode.entries.firstOrNull { it.name == engineName }
+            ?: SpeechEngineMode.DEVICE
+
+        AppSettings(
+            aiEnabled = prefs[Keys.AI_ENABLED] ?: false,
+            hasApiKey = encryptedKey.isNotBlank(),
+            engineMode = engineMode,
+            storyTextSizeSp = (prefs[Keys.STORY_TEXT_SIZE_SP] ?: MasteryConfig.DEFAULT_TEXT_SIZE_SP)
+                .coerceIn(MasteryConfig.MIN_TEXT_SIZE_SP, MasteryConfig.MAX_TEXT_SIZE_SP),
+            isPinSet = !prefs[Keys.PARENT_PIN_HASH].isNullOrBlank(),
+            modelsConfig = GeminiModelsConfig(
+                transcriptionModel = prefs[Keys.MODEL_TRANSCRIPTION]?.takeIf { it.isNotBlank() }
+                    ?: defaults.transcriptionModel,
+                coachModel = prefs[Keys.MODEL_COACH]?.takeIf { it.isNotBlank() }
+                    ?: defaults.coachModel,
+                visionModel = prefs[Keys.MODEL_VISION]?.takeIf { it.isNotBlank() }
+                    ?: defaults.visionModel,
+                imageModel = prefs[Keys.MODEL_IMAGE]?.takeIf { it.isNotBlank() }
+                    ?: defaults.imageModel,
+                ttsModel = prefs[Keys.MODEL_TTS]?.takeIf { it.isNotBlank() }
+                    ?: defaults.ttsModel
+            )
+        )
+    }
+
+    suspend fun getDecryptedApiKey(): String {
+        val prefs = context.appDataStore.data.first()
+        val encrypted = prefs[Keys.ENCRYPTED_API_KEY].orEmpty()
+        return KeystoreCrypto.decrypt(encrypted)
+    }
+
+    suspend fun setApiKey(rawApiKey: String) {
+        val trimmed = rawApiKey.trim()
+        val encrypted = if (trimmed.isEmpty()) "" else KeystoreCrypto.encrypt(trimmed)
+        context.appDataStore.edit { prefs ->
+            prefs[Keys.ENCRYPTED_API_KEY] = encrypted
+            if (trimmed.isEmpty()) {
+                prefs[Keys.AI_ENABLED] = false
+            }
+        }
+    }
+
+    suspend fun setAiEnabled(enabled: Boolean) {
+        context.appDataStore.edit { prefs ->
+            prefs[Keys.AI_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setEngineMode(mode: SpeechEngineMode) {
+        context.appDataStore.edit { prefs ->
+            prefs[Keys.ENGINE_MODE] = mode.name
+        }
+    }
+
+    suspend fun setStoryTextSizeSp(sizeSp: Float) {
+        context.appDataStore.edit { prefs ->
+            prefs[Keys.STORY_TEXT_SIZE_SP] = sizeSp.coerceIn(
+                MasteryConfig.MIN_TEXT_SIZE_SP,
+                MasteryConfig.MAX_TEXT_SIZE_SP
+            )
+        }
+    }
+
+    suspend fun setModelsConfig(config: GeminiModelsConfig) {
+        val defaults = GeminiModelsConfig()
+        context.appDataStore.edit { prefs ->
+            prefs[Keys.MODEL_TRANSCRIPTION] = config.transcriptionModel.trim().ifBlank { defaults.transcriptionModel }
+            prefs[Keys.MODEL_COACH] = config.coachModel.trim().ifBlank { defaults.coachModel }
+            prefs[Keys.MODEL_VISION] = config.visionModel.trim().ifBlank { defaults.visionModel }
+            prefs[Keys.MODEL_IMAGE] = config.imageModel.trim().ifBlank { defaults.imageModel }
+            prefs[Keys.MODEL_TTS] = config.ttsModel.trim().ifBlank { defaults.ttsModel }
+        }
+    }
+
+    suspend fun setParentPin(pin: String) {
+        context.appDataStore.edit { prefs ->
+            prefs[Keys.PARENT_PIN_HASH] = KeystoreCrypto.hashPin(pin)
+        }
+    }
+
+    suspend fun verifyParentPin(pin: String): Boolean {
+        val prefs = context.appDataStore.data.first()
+        val storedHash = prefs[Keys.PARENT_PIN_HASH] ?: return false
+        return storedHash == KeystoreCrypto.hashPin(pin)
+    }
+}
