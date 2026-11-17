@@ -153,7 +153,7 @@ class DeviceListener(private val context: Context) : SpeechListener {
             }
         }
 
-        internal fun buildBaseRecognitionIntent(): Intent {
+        internal fun buildBaseRecognitionIntent(preferOffline: Boolean = true): Intent {
             return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -162,7 +162,7 @@ class DeviceListener(private val context: Context) : SpeechListener {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA")
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ar-SA")
                 putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, "ar-SA")
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 4000L)
@@ -283,7 +283,8 @@ class LiveSpeechSession(
 
     private fun startListeningOnce() {
         try {
-            recognizer?.startListening(DeviceListener.buildBaseRecognitionIntent())
+            // After an offline-language failure, ask the service for online (cloud) recognition.
+            recognizer?.startListening(DeviceListener.buildBaseRecognitionIntent(preferOffline = !usedNetworkFallback))
         } catch (_: Exception) {
             if (sessionActive) restartListeningSoon(300L)
         }
