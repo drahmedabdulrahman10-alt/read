@@ -83,8 +83,17 @@ class BundledContentTest {
         assertEquals("content/level1_goal/s0.m4a", bundled.sentenceAudio("level1_goal", 0))
         assertEquals("content/level1_goal/d0.m4a", bundled.dictationAudio("level1_goal", 0))
         assertEquals("content/level3_desert/cover.webp", bundled.cover("level3_desert"))
+        assertEquals("content/level1_cycling/s0.m4a", bundled.sentenceAudio("level1_cycling", 0))
+        assertEquals("content/level1_cycling/d0.m4a", bundled.dictationAudio("level1_cycling", 0))
+        assertEquals("content/level1_cycling/cover.webp", bundled.cover("level1_cycling"))
+        assertEquals("content/level2_robot/s0.m4a", bundled.sentenceAudio("level2_robot", 0))
+        assertEquals("content/level2_robot/d0.m4a", bundled.dictationAudio("level2_robot", 0))
+        assertEquals("content/level2_robot/cover.webp", bundled.cover("level2_robot"))
+        assertEquals("content/level3_valley/s0.m4a", bundled.sentenceAudio("level3_valley", 0))
+        assertEquals("content/level3_valley/d0.m4a", bundled.dictationAudio("level3_valley", 0))
+        assertEquals("content/level3_valley/cover.webp", bundled.cover("level3_valley"))
         assertNull(bundled.sentenceAudio("level1_goal", 99))
-        assertNull(bundled.sentenceAudio("level1_cycling", 0))
+        assertNull(bundled.sentenceAudio("unknown_story", 0))
         assertNull(bundled.cover("unknown_story"))
     }
 

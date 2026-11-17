@@ -176,6 +176,7 @@ class DeviceListener(private val context: Context) : SpeechListener {
             SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "لا يتوفر اتصال لتحويل الصوت."
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "محرّك الصوت مشغول حاليًا."
             SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "لم يُسمع صوت واضح."
+            12, 13 -> "التعرّف على العربية غير متاح على هذا الجهاز. ثبّت حزمة العربية من إعدادات «الكتابة الصوتية من Google» أو فعّل الإنترنت."
             else -> "تعذّر التعرّف على الصوت (رمز $errorCode)."
         }
     }
@@ -191,6 +192,7 @@ class LiveSpeechSession(
     private val onPartialSegment: (String) -> Unit
 ) {
     private var recognizer: SpeechRecognizer? = null
+    private var usedNetworkFallback = false
     private var sessionActive = false
     private val collectedPrimaries = mutableListOf<String>()
     private val collectedAlternatives = mutableListOf<List<String>>()
@@ -246,6 +248,22 @@ class LiveSpeechSession(
                 }
 
                 override fun onError(error: Int) {
+                    // 12 = ERROR_LANGUAGE_NOT_SUPPORTED, 13 = ERROR_LANGUAGE_UNAVAILABLE:
+                    // the phone's on-device recognizer has no Arabic model. Switch once to the
+                    // regular (Google, network) recognizer and keep the session going.
+                    if (sessionActive && (error == 12 || error == 13) && !usedNetworkFallback &&
+                        SpeechRecognizer.isRecognitionAvailable(context)
+                    ) {
+                        usedNetworkFallback = true
+                        val listener = this
+                        val old = recognizer
+                        recognizer = SpeechRecognizer.createSpeechRecognizer(context).also {
+                            it.setRecognitionListener(listener)
+                        }
+                        runCatching { old?.destroy() }
+                        restartListeningSoon()
+                        return
+                    }
                     val recoverable = error == SpeechRecognizer.ERROR_NO_MATCH ||
                         error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
                         error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
