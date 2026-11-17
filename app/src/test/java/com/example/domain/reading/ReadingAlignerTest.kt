@@ -149,4 +149,122 @@ class ReadingAlignerTest {
             MasteryConfig.readingFuzzyMinLength = prevMinLength
         }
     }
+
+    @Test
+    fun `hamza on waw normalizes to waw for comparison while keeping display word`() {
+        val prevMaxDistance = MasteryConfig.readingFuzzyMaxDistance
+        try {
+            MasteryConfig.readingFuzzyMaxDistance = 0
+            assertEquals("فواد", ArabicTextUtils.normalizeForReading("فُؤَادٌ"))
+            assertEquals("سوالا", ArabicTextUtils.normalizeForReading("سُؤَالًا"))
+
+            val results = alignReading("سَأَلَ فُؤَادٌ سُؤَالًا.", listOf("سال فواد سوالا"))
+            assertEquals(3, results.size)
+            assertTrue(results.all { it.status == WordStatus.CORRECT })
+            assertEquals("فُؤَادٌ", results[1].expectedWord)
+        } finally {
+            MasteryConfig.readingFuzzyMaxDistance = prevMaxDistance
+        }
+    }
+
+    @Test
+    fun `hamza on ya normalizes to ya for comparison while keeping display word`() {
+        val prevMaxDistance = MasteryConfig.readingFuzzyMaxDistance
+        try {
+            MasteryConfig.readingFuzzyMaxDistance = 0
+            assertEquals("رايد", ArabicTextUtils.normalizeForReading("رَائِدٌ"))
+            assertEquals("الشاطي", ArabicTextUtils.normalizeForReading("الشَّاطِئِ"))
+
+            val results = alignReading("جَلَسَ رَائِدٌ عَلَى الشَّاطِئِ.", listOf("جلس رايد على الشاطي"))
+            assertEquals(4, results.size)
+            assertTrue(results.all { it.status == WordStatus.CORRECT })
+            assertEquals("الشَّاطِئِ", results[3].expectedWord)
+        } finally {
+            MasteryConfig.readingFuzzyMaxDistance = prevMaxDistance
+        }
+    }
+
+    @Test
+    fun `separate hamza is dropped in normalizeForReading and alignment`() {
+        val prevMaxDistance = MasteryConfig.readingFuzzyMaxDistance
+        try {
+            MasteryConfig.readingFuzzyMaxDistance = 0
+            assertEquals("الصحرا", ArabicTextUtils.normalizeForReading("الصَّحْرَاءِ"))
+            assertEquals("قراه", ArabicTextUtils.normalizeForReading("قِرَاءَةٌ"))
+            assertEquals("شي", ArabicTextUtils.normalizeForReading("شَيْءٌ"))
+
+            val detailed = alignReadingDetailed(
+                "قِرَاءَةٌ فِي الصَّحْرَاءِ كُلُّ شَيْءٍ.",
+                listOf("قراه في الصحرا كل شي ء")
+            )
+            assertEquals(5, detailed.wordResults.size)
+            assertTrue(detailed.wordResults.all { it.status == WordStatus.CORRECT })
+            assertTrue(detailed.extraWords.isEmpty())
+        } finally {
+            MasteryConfig.readingFuzzyMaxDistance = prevMaxDistance
+        }
+    }
+
+    @Test
+    fun `split definite article al merges with its following word`() {
+        val prevMaxDistance = MasteryConfig.readingFuzzyMaxDistance
+        try {
+            MasteryConfig.readingFuzzyMaxDistance = 0
+            assertEquals("الملعب", ArabicTextUtils.normalizeForReading("ال ملعب"))
+
+            val detailed = alignReadingDetailed(
+                "ذَهَبَ سَامِي إِلَى المَلْعَبِ.",
+                listOf("ذهب سامي الى ال ملعب")
+            )
+            assertEquals(4, detailed.wordResults.size)
+            assertTrue(detailed.wordResults.all { it.status == WordStatus.CORRECT })
+            assertTrue(detailed.extraWords.isEmpty())
+        } finally {
+            MasteryConfig.readingFuzzyMaxDistance = prevMaxDistance
+        }
+    }
+
+    @Test
+    fun `waw and fa prefixes match equally whether glued or split`() {
+        val prevMaxDistance = MasteryConfig.readingFuzzyMaxDistance
+        try {
+            MasteryConfig.readingFuzzyMaxDistance = 0
+            assertEquals(
+                ArabicTextUtils.normalizeForReading("وذهب"),
+                ArabicTextUtils.normalizeForReading("و ذهب")
+            )
+            assertEquals(
+                ArabicTextUtils.normalizeForReading("فدخل"),
+                ArabicTextUtils.normalizeForReading("ف دخل")
+            )
+            assertEquals(
+                ArabicTextUtils.normalizeForReading("والملعب"),
+                ArabicTextUtils.normalizeForReading("و ال ملعب")
+            )
+
+            // Glued in expected, split in ASR output
+            val splitHeard = alignReadingDetailed(
+                "وَذَهَبَ سَامِي فَدَخَلَ وَالمَلْعَبُ قَرِيبٌ.",
+                listOf("و ذهب سامي ف دخل و ال ملعب قريب")
+            )
+            assertEquals(5, splitHeard.wordResults.size)
+            assertTrue(splitHeard.wordResults.all { it.status == WordStatus.CORRECT })
+            assertTrue(splitHeard.extraWords.isEmpty())
+
+            // Split in expected, glued in ASR output
+            val gluedHeard = alignReadingDetailed(
+                "وَ ذَهَبَ سَامِي فَ دَخَلَ.",
+                listOf("وذهب سامي فدخل")
+            )
+            assertEquals(5, gluedHeard.wordResults.size)
+            assertTrue(gluedHeard.wordResults.all { it.status == WordStatus.CORRECT })
+            assertTrue(gluedHeard.extraWords.isEmpty())
+
+            // Root waw in a 3-letter word is NOT stripped
+            val rootWaw = alignReading("وَجَدَ الكِتَابَ.", listOf("جد الكتاب"))
+            assertEquals(WordStatus.WRONG, rootWaw[0].status)
+        } finally {
+            MasteryConfig.readingFuzzyMaxDistance = prevMaxDistance
+        }
+    }
 }

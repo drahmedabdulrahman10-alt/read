@@ -69,7 +69,7 @@ class HomeViewModel(
             bundledCoverUris = bundledCoversById,
             unlockedLevels = unlockedLevels,
             todayMinutes = todayMinutes,
-            showOptionalAiCard = !settings.hasApiKey && !settings.aiHintDismissed,
+            showOptionalAiCard = (!settings.hasApiKey || !settings.aiEnabled) && !settings.aiHintDismissed,
             selectedTabByLevel = tabs
         )
     }.stateIn(

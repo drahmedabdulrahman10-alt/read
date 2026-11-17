@@ -6,6 +6,9 @@ object ArabicTextUtils {
     private val PUNCTUATION_REGEX = Regex("[\\p{Punct}،؛؟«»…“”‘’—–\\-]")
     private val WHITESPACE_REGEX = Regex("\\s+")
 
+    internal val SPLIT_PREFIX_TOKENS = setOf("و", "ف", "ال", "وال", "فال")
+    private val CONJUNCTION_PREFIXES = setOf("و", "ف")
+
     fun stripTashkeelAndPunctuation(input: String): String {
         return input
             .replace(TASHKEEL_REGEX, "")
@@ -23,16 +26,65 @@ object ArabicTextUtils {
             .trim()
     }
 
-    fun normalizeForReading(input: String): String {
+    fun cleanWordForSpeech(word: String): String {
+        return word
+            .replace(TATWEEL_REGEX, "")
+            .replace(PUNCTUATION_REGEX, "")
+            .trim()
+    }
+
+    internal fun normalizeWordCharsForReading(input: String): String {
         return stripTashkeelAndPunctuation(input)
             .replace('أ', 'ا')
             .replace('إ', 'ا')
             .replace('آ', 'ا')
             .replace('ٱ', 'ا')
+            .replace('ؤ', 'و')
+            .replace('ئ', 'ي')
+            .replace("ء", "")
             .replace('ى', 'ي')
             .replace('ة', 'ه')
             .replace(WHITESPACE_REGEX, " ")
             .trim()
+    }
+
+    fun normalizeForReading(input: String): String {
+        val base = normalizeWordCharsForReading(input)
+        if (base.isEmpty() || !base.contains(' ')) return base
+        val rawTokens = base.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+        return mergeSplitPrefixTokens(rawTokens).joinToString(" ")
+    }
+
+    internal fun mergeSplitPrefixTokens(tokens: List<String>): List<String> {
+        if (tokens.size <= 1) return tokens
+        val merged = ArrayList<String>(tokens.size)
+        var pendingPrefix = ""
+
+        for (token in tokens) {
+            when {
+                pendingPrefix.isEmpty() && token in SPLIT_PREFIX_TOKENS -> {
+                    pendingPrefix = token
+                }
+                pendingPrefix in CONJUNCTION_PREFIXES && token == "ال" -> {
+                    pendingPrefix += "ال"
+                }
+                pendingPrefix.isNotEmpty() && token in SPLIT_PREFIX_TOKENS -> {
+                    merged.add(pendingPrefix)
+                    pendingPrefix = token
+                }
+                pendingPrefix.isNotEmpty() -> {
+                    merged.add(pendingPrefix + token)
+                    pendingPrefix = ""
+                }
+                else -> {
+                    merged.add(token)
+                }
+            }
+        }
+        if (pendingPrefix.isNotEmpty()) {
+            merged.add(pendingPrefix)
+        }
+        return merged
     }
 
     fun tokenizeRawWords(input: String): List<String> {

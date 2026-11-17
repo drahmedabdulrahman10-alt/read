@@ -6,6 +6,8 @@ import com.example.data.ai.GeminiListener
 import com.example.data.local.prefs.AppSettings
 import com.example.domain.model.SpeechEngineMode
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import java.io.File
 
 data class ReadingCaptureResult(
@@ -36,7 +38,9 @@ class ReadingCoordinator(
     fun startCapture(
         settings: AppSettings,
         scope: CoroutineScope,
-        onLivePartial: (String) -> Unit
+        onLivePartial: (String) -> Unit,
+        onMicReady: () -> Unit = {},
+        onRmsLevel: (Float) -> Unit = {}
     ) {
         cancelCapture()
         startTimeMs = System.currentTimeMillis()
@@ -50,7 +54,12 @@ class ReadingCoordinator(
             activeNote = if (requestedMode != SpeechEngineMode.DEVICE) {
                 "الذكاء الاصطناعي غير مفعّل؛ تم التحويل تلقائيًا إلى محرّك الجهاز."
             } else null
-            activeLiveSession = deviceListener.startLiveContinuousSession(scope, onLivePartial)
+            activeLiveSession = deviceListener.startLiveContinuousSession(
+                scope = scope,
+                onPartialSegment = onLivePartial,
+                onReady = onMicReady,
+                onRmsLevel = onRmsLevel
+            )
             return
         }
 
@@ -59,13 +68,22 @@ class ReadingCoordinator(
                 usingWavCapture = false
                 activeMode = SpeechEngineMode.DEVICE
                 activeNote = null
-                activeLiveSession = deviceListener.startLiveContinuousSession(scope, onLivePartial)
+                activeLiveSession = deviceListener.startLiveContinuousSession(
+                    scope = scope,
+                    onPartialSegment = onLivePartial,
+                    onReady = onMicReady,
+                    onRmsLevel = onRmsLevel
+                )
             }
             SpeechEngineMode.GEMINI -> {
                 usingWavCapture = true
                 activeMode = SpeechEngineMode.GEMINI
                 activeNote = null
-                activeWavFile = wavRecorder.startRecording("reading")
+                activeWavFile = wavRecorder.startRecording(
+                    filePrefix = "reading",
+                    onReady = onMicReady,
+                    onRmsLevel = onRmsLevel
+                )
             }
             SpeechEngineMode.BOTH -> {
                 usingWavCapture = true
@@ -76,7 +94,11 @@ class ReadingCoordinator(
                     activeMode = SpeechEngineMode.GEMINI
                     activeNote = "أندرويد أقل من API 33: لا يمكن مشاركة الميكروفون بين المحرّكين، تم تشغيل Gemini فقط من ملف WAV."
                 }
-                activeWavFile = wavRecorder.startRecording("reading")
+                activeWavFile = wavRecorder.startRecording(
+                    filePrefix = "reading",
+                    onReady = onMicReady,
+                    onRmsLevel = onRmsLevel
+                )
             }
         }
     }
@@ -107,6 +129,27 @@ class ReadingCoordinator(
                 }
                 SpeechEngineMode.GEMINI -> {
                     val gem = geminiListener.transcribe(wavFile)
+                    if (gem.primary.isBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val fallbackDev = deviceListener.transcribe(wavFile)
+                        if (fallbackDev.primary.isNotBlank()) {
+                            val note = listOfNotNull(
+                                activeNote,
+                                gem.errorMessage?.let { "Gemini: $it" },
+                                "تم التحويل تلقائيًا لمحرّك الجهاز"
+                            ).joinToString(" | ").ifBlank { null }
+                            return ReadingCaptureResult(
+                                effectiveMode = SpeechEngineMode.BOTH,
+                                primaryTranscript = fallbackDev.primary,
+                                alternatives = fallbackDev.alternatives,
+                                deviceTranscript = fallbackDev.primary,
+                                geminiTranscript = null,
+                                wavFileName = wavName,
+                                durationMs = durationMs,
+                                engineNote = note,
+                                errorMessage = null
+                            )
+                        }
+                    }
                     val note = listOfNotNull(activeNote, gem.errorMessage).joinToString(" | ").ifBlank { null }
                     ReadingCaptureResult(
                         effectiveMode = SpeechEngineMode.GEMINI,
@@ -120,9 +163,11 @@ class ReadingCoordinator(
                         errorMessage = if (gem.primary.isBlank()) gem.errorMessage else null
                     )
                 }
-                SpeechEngineMode.BOTH -> {
-                    val gem = geminiListener.transcribe(wavFile)
-                    val dev = deviceListener.transcribe(wavFile)
+                SpeechEngineMode.BOTH -> coroutineScope {
+                    val gemDeferred = async { geminiListener.transcribe(wavFile) }
+                    val devDeferred = async { deviceListener.transcribe(wavFile) }
+                    val gem = gemDeferred.await()
+                    val dev = devDeferred.await()
                     val useGemini = gem.primary.isNotBlank()
                     val primary = if (useGemini) gem.primary else dev.primary
                     val alts = if (useGemini) {
@@ -138,7 +183,7 @@ class ReadingCoordinator(
                     if (!dev.errorMessage.isNullOrBlank()) noteParts.add("الجهاز: ${dev.errorMessage}")
                     if (!gem.errorMessage.isNullOrBlank()) noteParts.add("Gemini: ${gem.errorMessage}")
                     val err = if (primary.isBlank()) {
-                        gem.errorMessage ?: dev.errorMessage ?: "لم يُلتقط كلام واضح."
+                        dev.errorMessage ?: "لم أسمعك جيدًا، أعِد المحاولة"
                     } else null
 
                     ReadingCaptureResult(

@@ -21,6 +21,8 @@ data class AppSettings(
     val aiEnabled: Boolean = false,
     val hasApiKey: Boolean = false,
     val aiHintDismissed: Boolean = false,
+    val ttsNoticeDismissed: Boolean = false,
+    val offlineArabicUnsupported: Boolean = false,
     val engineMode: SpeechEngineMode = SpeechEngineMode.DEVICE,
     val storyTextSizeSp: Float = MasteryConfig.DEFAULT_TEXT_SIZE_SP,
     val isPinSet: Boolean = false,
@@ -32,6 +34,8 @@ class SettingsDataStore(private val context: Context) {
         val AI_ENABLED = booleanPreferencesKey("ai_enabled")
         val ENCRYPTED_API_KEY = stringPreferencesKey("encrypted_api_key")
         val AI_HINT_DISMISSED = booleanPreferencesKey("ai_hint_dismissed")
+        val TTS_NOTICE_DISMISSED = booleanPreferencesKey("tts_notice_dismissed")
+        val OFFLINE_ARABIC_UNSUPPORTED = booleanPreferencesKey("offline_arabic_unsupported")
         val ENGINE_MODE = stringPreferencesKey("engine_mode")
         val STORY_TEXT_SIZE_SP = floatPreferencesKey("story_text_size_sp")
         val PARENT_PIN_HASH = stringPreferencesKey("parent_pin_hash")
@@ -46,14 +50,19 @@ class SettingsDataStore(private val context: Context) {
     val settingsFlow: Flow<AppSettings> = context.appDataStore.data.map { prefs ->
         val defaults = GeminiModelsConfig()
         val encryptedKey = prefs[Keys.ENCRYPTED_API_KEY].orEmpty()
-        val engineName = prefs[Keys.ENGINE_MODE] ?: SpeechEngineMode.DEVICE.name
-        val engineMode = SpeechEngineMode.entries.firstOrNull { it.name == engineName }
-            ?: SpeechEngineMode.DEVICE
+        val hasKey = encryptedKey.isNotBlank()
+        val defaultMode = if (hasKey) SpeechEngineMode.BOTH else SpeechEngineMode.DEVICE
+        val storedEngineName = prefs[Keys.ENGINE_MODE]
+        val engineMode = storedEngineName
+            ?.let { name -> SpeechEngineMode.entries.firstOrNull { it.name == name } }
+            ?: defaultMode
 
         AppSettings(
-            aiEnabled = prefs[Keys.AI_ENABLED] ?: false,
-            hasApiKey = encryptedKey.isNotBlank(),
+            aiEnabled = if (hasKey) (prefs[Keys.AI_ENABLED] ?: true) else false,
+            hasApiKey = hasKey,
             aiHintDismissed = prefs[Keys.AI_HINT_DISMISSED] ?: false,
+            ttsNoticeDismissed = prefs[Keys.TTS_NOTICE_DISMISSED] ?: false,
+            offlineArabicUnsupported = prefs[Keys.OFFLINE_ARABIC_UNSUPPORTED] ?: false,
             engineMode = engineMode,
             storyTextSizeSp = (prefs[Keys.STORY_TEXT_SIZE_SP] ?: MasteryConfig.DEFAULT_TEXT_SIZE_SP)
                 .coerceIn(MasteryConfig.MIN_TEXT_SIZE_SP, MasteryConfig.MAX_TEXT_SIZE_SP),
@@ -88,13 +97,42 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.ENCRYPTED_API_KEY] = encrypted
             if (trimmed.isEmpty()) {
                 prefs[Keys.AI_ENABLED] = false
+            } else if (prefs[Keys.ENGINE_MODE] == null) {
+                prefs[Keys.ENGINE_MODE] = SpeechEngineMode.BOTH.name
             }
+        }
+    }
+
+    suspend fun activateAiAndBothMode() {
+        context.appDataStore.edit { prefs ->
+            prefs[Keys.AI_ENABLED] = true
+            prefs[Keys.ENGINE_MODE] = SpeechEngineMode.BOTH.name
+            prefs[Keys.AI_HINT_DISMISSED] = true
         }
     }
 
     suspend fun setAiEnabled(enabled: Boolean) {
         context.appDataStore.edit { prefs ->
             prefs[Keys.AI_ENABLED] = enabled
+            if (enabled && prefs[Keys.ENGINE_MODE] == null) {
+                prefs[Keys.ENGINE_MODE] = SpeechEngineMode.BOTH.name
+            }
+        }
+    }
+
+    suspend fun setOfflineArabicUnsupported(unsupported: Boolean) {
+        context.appDataStore.edit { prefs ->
+            prefs[Keys.OFFLINE_ARABIC_UNSUPPORTED] = unsupported
+        }
+    }
+
+    suspend fun getOfflineArabicUnsupported(): Boolean {
+        return context.appDataStore.data.first()[Keys.OFFLINE_ARABIC_UNSUPPORTED] ?: false
+    }
+
+    suspend fun dismissTtsNotice() {
+        context.appDataStore.edit { prefs ->
+            prefs[Keys.TTS_NOTICE_DISMISSED] = true
         }
     }
 

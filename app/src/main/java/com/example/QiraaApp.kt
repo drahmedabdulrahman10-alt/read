@@ -15,6 +15,7 @@ import com.example.data.speech.DeviceListener
 import com.example.data.speech.ReadingCoordinator
 import com.example.data.speech.TtsEngine
 import com.example.data.speech.WavRecorder
+import com.example.data.speech.WordSpeaker
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 
@@ -35,10 +36,13 @@ class AppContainer(application: Application) {
     val wavRecorder: WavRecorder = WavRecorder(application)
     val audioPlayer: AudioPlayer = AudioPlayer()
     val ttsEngine: TtsEngine = TtsEngine(application)
-    val deviceListener: DeviceListener = DeviceListener(application)
+    val deviceListener: DeviceListener = DeviceListener(application, settingsDataStore).also {
+        it.initializeStartupSupport()
+    }
 
     val aiProvider: AiProvider = GeminiProvider(application, settingsDataStore)
     val geminiListener: GeminiListener = GeminiListener(aiProvider, settingsDataStore)
+    val wordSpeaker: WordSpeaker = WordSpeaker(ttsEngine, audioPlayer, aiProvider, settingsDataStore)
 
     val readingCoordinator: ReadingCoordinator = ReadingCoordinator(
         context = application,

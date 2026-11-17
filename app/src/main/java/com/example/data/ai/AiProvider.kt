@@ -1,6 +1,7 @@
 package com.example.data.ai
 
 import com.example.domain.model.GeminiModelsConfig
+import com.example.domain.model.WordResult
 import java.io.File
 
 data class PaperMistakeSuggestion(
@@ -20,9 +21,24 @@ data class ModelConnectionResult(
     val errorAr: String? = null
 )
 
+data class SentenceAiFeedback(
+    val noteAr: String,
+    val likelyCorrectWordPositions: Set<Int> = emptySet()
+)
+
 interface AiProvider {
     suspend fun transcribeAudio(wavFile: File, modelId: String): Result<String>
     suspend fun generateCoachFeedback(mistakesSummary: String, modelId: String): Result<String>
+    suspend fun generateSentenceReadingFeedback(
+        expectedSentence: String,
+        verbatimTranscript: String,
+        wordResults: List<WordResult>,
+        modelId: String
+    ): Result<SentenceAiFeedback>
+    suspend fun generateParentSmartSummary(
+        aggregatedReport: String,
+        modelId: String
+    ): Result<String>
     suspend fun suggestPaperMistakes(
         imageFile: File,
         expectedText: String,
@@ -38,6 +54,11 @@ interface AiProvider {
         textId: String,
         sentenceIndex: Int,
         text: String,
+        modelId: String,
+        voiceName: String = GeminiModelsConfig().ttsVoice
+    ): Result<File>
+    suspend fun generateWordTtsAudio(
+        word: String,
         modelId: String,
         voiceName: String = GeminiModelsConfig().ttsVoice
     ): Result<File>

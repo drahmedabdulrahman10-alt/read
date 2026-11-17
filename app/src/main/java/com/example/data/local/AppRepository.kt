@@ -16,12 +16,14 @@ import com.example.domain.model.MasteryConfig
 import com.example.domain.model.SpeechEngineMode
 import com.example.domain.model.StoryText
 import com.example.domain.model.WordResult
+import com.example.domain.model.WordStatus
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.File
 import java.text.SimpleDateFormat
@@ -368,6 +370,92 @@ class AppRepository(
         val file = File(dir, "qiraa_lab_attempts_${System.currentTimeMillis()}.json")
         file.writeText(adapter.toJson(payload), Charsets.UTF_8)
         return file
+    }
+
+    suspend fun buildLast14DaysMistakesReport(): String {
+        val cutoffMillis = System.currentTimeMillis() - 14L * 24L * 3600L * 1000L
+        val practiceDays = observeLast14DaysPractice().first()
+        val activeDays = practiceDays.count { it.minutes >= 1f }
+        val totalMinutes = practiceDays.sumOf { it.minutes.toDouble() }.toInt()
+
+        val recentSummaries = db.readingSessionSummaryDao()
+            .observeAll()
+            .first()
+            .filter { it.timestamp >= cutoffMillis }
+
+        val recentReadingLogs = db.readingAttemptLogDao()
+            .getAllSnapshot()
+            .filter { it.timestamp >= cutoffMillis }
+
+        val readingWordIssues = mutableListOf<WordResult>()
+        var totalWordsChecked = 0
+        var totalWordsCorrect = 0
+        for (log in recentReadingLogs) {
+            val words = decodeWordResults(log.perWordResultJson)
+            totalWordsChecked += words.size
+            totalWordsCorrect += words.count { it.status == WordStatus.CORRECT }
+            readingWordIssues.addAll(
+                words.filter { it.status != WordStatus.CORRECT && !it.wasOverridden }
+            )
+        }
+
+        val topReadingMistakes = readingWordIssues
+            .groupBy { it.expectedWord }
+            .entries
+            .sortedByDescending { it.value.size }
+            .take(8)
+            .map { (expected, list) ->
+                val sampleHeard = list.mapNotNull { w ->
+                    if (w.status == WordStatus.SKIPPED) "تخطّي" else w.heardWord?.takeIf { it.isNotBlank() }
+                }.distinct().take(2).joinToString("/")
+                "$expected (${list.size} مرات، سُمع: ${sampleHeard.ifBlank { "—" }})"
+            }
+
+        val recentDictation = db.dictationMistakeDao()
+            .observeAll()
+            .first()
+            .filter { it.timestamp >= cutoffMillis && !it.wasOverridden }
+
+        val topDictationCategories = recentDictation
+            .groupBy { it.categoryName }
+            .entries
+            .sortedByDescending { it.value.size }
+            .take(5)
+            .map { (catName, list) ->
+                val label = DictationCategory.entries.firstOrNull { it.name == catName }?.labelAr ?: catName
+                val examples = list.map { "${it.expectedWord} (كُتبت: ${it.typedWord})" }
+                    .distinct()
+                    .take(3)
+                    .joinToString("، ")
+                "$label (${list.size} أخطاء — أمثلة: $examples)"
+            }
+
+        return buildString {
+            appendLine("- الانتظام خلال 14 يومًا: تدرّب في $activeDays يومًا بإجمالي $totalMinutes دقيقة.")
+            if (recentSummaries.isNotEmpty()) {
+                val avgAcc = (recentSummaries.map { it.accuracy }.average() * 100).toInt()
+                val bestAcc = ((recentSummaries.maxOfOrNull { it.accuracy } ?: 0f) * 100).toInt()
+                val bestWcpm = (recentSummaries.maxOfOrNull { it.wcpm } ?: 0f).toInt()
+                appendLine("- جلسات القراءة المكتملة: ${recentSummaries.size} جلسات، متوسط الدقة $avgAcc%، أفضل دقة $bestAcc%، أعلى سرعة $bestWcpm كلمة/دقيقة.")
+            } else if (totalWordsChecked > 0) {
+                val acc = (totalWordsCorrect * 100) / totalWordsChecked
+                appendLine("- محاولات القراءة: قُرئت $totalWordsChecked كلمة بدقة إجمالية $acc%.")
+            } else {
+                appendLine("- جلسات القراءة: لا توجد محاولات قراءة مسجّلة في آخر 14 يومًا.")
+            }
+
+            if (topReadingMistakes.isNotEmpty()) {
+                appendLine("- أبرز كلمات تعثّر فيها بالقراءة: ${topReadingMistakes.joinToString(" ؛ ")}.")
+            } else {
+                appendLine("- أخطاء القراءة: لا توجد أخطاء قراءة متكررة مسجّلة.")
+            }
+
+            if (topDictationCategories.isNotEmpty()) {
+                appendLine("- أنماط أخطاء الإملاء: ${topDictationCategories.joinToString(" ؛ ")}.")
+            } else {
+                appendLine("- أخطاء الإملاء: لا توجد أخطاء إملاء مسجّلة في آخر 14 يومًا.")
+            }
+        }.trim()
     }
 
     private fun todayIso(): String =

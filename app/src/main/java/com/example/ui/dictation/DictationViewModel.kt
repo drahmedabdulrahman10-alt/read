@@ -12,6 +12,7 @@ import com.example.data.local.prefs.AppSettings
 import com.example.data.local.prefs.SettingsDataStore
 import com.example.data.speech.AudioPlayer
 import com.example.data.speech.TtsEngine
+import com.example.data.speech.WordSpeaker
 import com.example.domain.dictation.checkDictation
 import com.example.domain.model.DictationCategory
 import com.example.domain.model.DictationInputMethod
@@ -23,6 +24,7 @@ import com.example.domain.reading.ArabicTextUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
@@ -69,7 +71,9 @@ data class DictationUiState(
     val paperSuggestions: List<PaperMistakeSuggestion> = emptyList(),
     val paperAiTranscript: String? = null,
     val aiError: String? = null,
-    val coachFeedback: String? = null
+    val coachFeedback: String? = null,
+    val speakingWord: String? = null,
+    val showTtsArabicNotice: Boolean = false
 )
 
 class DictationViewModel(
@@ -82,6 +86,7 @@ class DictationViewModel(
     private val bundledContent: BundledContent,
     private val ttsEngine: TtsEngine,
     private val audioPlayer: AudioPlayer,
+    private val wordSpeaker: WordSpeaker,
     private val aiProvider: AiProvider
 ) : ViewModel() {
 
@@ -113,10 +118,36 @@ class DictationViewModel(
         }
 
         viewModelScope.launch {
-            settingsDataStore.settingsFlow.collect { settings ->
-                _uiState.update { it.copy(settings = settings) }
+            combine(
+                settingsDataStore.settingsFlow,
+                ttsEngine.arabicUnavailable
+            ) { settings, arabicUnavailable ->
+                settings to arabicUnavailable
+            }.collect { (settings, arabicUnavailable) ->
+                _uiState.update {
+                    it.copy(
+                        settings = settings,
+                        showTtsArabicNotice = arabicUnavailable && !settings.ttsNoticeDismissed
+                    )
+                }
             }
         }
+
+        viewModelScope.launch {
+            wordSpeaker.speakingWord.collect { activeWord ->
+                _uiState.update { it.copy(speakingWord = activeWord) }
+            }
+        }
+    }
+
+    fun dismissTtsArabicNotice() {
+        viewModelScope.launch {
+            settingsDataStore.dismissTtsNotice()
+        }
+    }
+
+    fun speakWord(word: String) {
+        wordSpeaker.speak(rawWord = word, scope = viewModelScope)
     }
 
     private fun buildPaperWords(sentences: List<DictationSentenceItem>): List<PaperWordMark> {
@@ -433,15 +464,19 @@ class DictationViewModel(
         }
         viewModelScope.launch {
             aiProvider.generateCoachFeedback(summary, settings.modelsConfig.coachModel)
-                .onSuccess { msg -> _uiState.update { it.copy(coachFeedback = msg) } }
-                .onFailure { err -> _uiState.update { it.copy(coachFeedback = err.message) } }
+                .onSuccess { msg ->
+                    _uiState.update { it.copy(coachFeedback = msg.takeIf { s -> s.isNotBlank() }) }
+                }
+                .onFailure {
+                    // Silent fallback on failure
+                    _uiState.update { it.copy(coachFeedback = null) }
+                }
         }
     }
 
     override fun onCleared() {
         super.onCleared()
-        ttsEngine.stop()
-        audioPlayer.stop()
+        wordSpeaker.stop()
     }
 
     companion object {
@@ -458,6 +493,7 @@ class DictationViewModel(
         private val bundledContent: BundledContent,
         private val ttsEngine: TtsEngine,
         private val audioPlayer: AudioPlayer,
+        private val wordSpeaker: WordSpeaker,
         private val aiProvider: AiProvider
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -472,6 +508,7 @@ class DictationViewModel(
                 bundledContent = bundledContent,
                 ttsEngine = ttsEngine,
                 audioPlayer = audioPlayer,
+                wordSpeaker = wordSpeaker,
                 aiProvider = aiProvider
             ) as T
         }

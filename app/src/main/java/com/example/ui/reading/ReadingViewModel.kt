@@ -5,17 +5,22 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiProvider
+import com.example.data.ai.SentenceAiFeedback
 import com.example.data.content.BundledContent
 import com.example.data.local.AppRepository
 import com.example.data.local.prefs.AppSettings
 import com.example.data.local.prefs.SettingsDataStore
 import com.example.data.speech.AudioPlayer
+import com.example.data.speech.ReadingCaptureResult
 import com.example.data.speech.ReadingCoordinator
 import com.example.data.speech.TtsEngine
+import com.example.data.speech.WavRecorder
+import com.example.data.speech.WordSpeaker
 import com.example.domain.model.MasteryConfig
 import com.example.domain.model.StoryText
 import com.example.domain.model.WordResult
 import com.example.domain.model.WordStatus
+import com.example.domain.reading.ArabicTextUtils
 import com.example.domain.reading.alignReadingDetailed
 import com.example.domain.reading.computeReadingMetrics
 import kotlinx.coroutines.CancellationException
@@ -26,6 +31,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -46,9 +52,12 @@ data class SentenceAttemptRecord(
     val attemptId: Long,
     val sentenceId: String,
     val expectedSentence: String,
+    val transcriptUsed: String,
     val words: List<WordResult>,
     val extraWords: List<String>,
-    val durationMs: Long
+    val durationMs: Long,
+    val isLoadingAiFeedback: Boolean = false,
+    val aiFeedback: SentenceAiFeedback? = null
 )
 
 data class ReadingRunSummary(
@@ -64,6 +73,8 @@ data class ReadingUiState(
     val bundledCoverUri: String? = null,
     val illustrationFile: File? = null,
     val illustrationError: String? = null,
+    val speakingWord: String? = null,
+    val showTtsArabicNotice: Boolean = false,
     // Step 1: Listen
     val listenSentenceIdx: Int = 0,
     val listenWordIdx: Int = -1,
@@ -73,6 +84,8 @@ data class ReadingUiState(
     // Step 2: Read one sentence at a time
     val readSentenceIdx: Int = 0,
     val isListening: Boolean = false,
+    val isMicReady: Boolean = false,
+    val micRmsLevel: Float = 0f,
     val isTranscribing: Boolean = false,
     val livePartialText: String = "",
     val listenError: String? = null,
@@ -101,6 +114,7 @@ class ReadingViewModel(
     private val bundledContent: BundledContent,
     private val ttsEngine: TtsEngine,
     private val audioPlayer: AudioPlayer,
+    private val wordSpeaker: WordSpeaker,
     private val readingCoordinator: ReadingCoordinator,
     private val aiProvider: AiProvider
 ) : ViewModel() {
@@ -117,8 +131,24 @@ class ReadingViewModel(
         _uiState.update { it.copy(story = story) }
 
         viewModelScope.launch {
-            settingsDataStore.settingsFlow.collect { settings ->
-                _uiState.update { it.copy(settings = settings) }
+            combine(
+                settingsDataStore.settingsFlow,
+                ttsEngine.arabicUnavailable
+            ) { settings, arabicUnavailable ->
+                settings to arabicUnavailable
+            }.collect { (settings, arabicUnavailable) ->
+                _uiState.update {
+                    it.copy(
+                        settings = settings,
+                        showTtsArabicNotice = arabicUnavailable && !settings.ttsNoticeDismissed
+                    )
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            wordSpeaker.speakingWord.collect { activeWord ->
+                _uiState.update { it.copy(speakingWord = activeWord) }
             }
         }
 
@@ -126,6 +156,12 @@ class ReadingViewModel(
             if (story != null) {
                 loadStoryIllustration(story)
             }
+        }
+    }
+
+    fun dismissTtsArabicNotice() {
+        viewModelScope.launch {
+            settingsDataStore.dismissTtsNotice()
         }
     }
 
@@ -149,9 +185,8 @@ class ReadingViewModel(
                 modelId = settings.modelsConfig.imageModel
             ).onSuccess { file ->
                 _uiState.update { it.copy(illustrationFile = file, illustrationError = null) }
-            }.onFailure { err ->
-                _uiState.update { it.copy(illustrationError = err.message) }
             }
+            // On failure: silent fallback to default illustration card
         }
     }
 
@@ -162,6 +197,8 @@ class ReadingViewModel(
             it.copy(
                 currentStep = step,
                 isListening = false,
+                isMicReady = false,
+                micRmsLevel = 0f,
                 isRetryingWrongWords = false,
                 listenError = null
             )
@@ -282,24 +319,11 @@ class ReadingViewModel(
                         if (playRes.isSuccess) {
                             continue
                         }
-                        geminiFailed = true
-                        prefetchedDeferred?.cancel()
-                        prefetchedDeferred = null
-                        _uiState.update {
-                            it.copy(
-                                ttsNotice = "${playRes.exceptionOrNull()?.message ?: "تعذّر تشغيل الملف الصوتي."} — تم التبديل إلى الصوت المحلي."
-                            )
-                        }
-                    } else {
-                        geminiFailed = true
-                        prefetchedDeferred?.cancel()
-                        prefetchedDeferred = null
-                        _uiState.update {
-                            it.copy(
-                                ttsNotice = "${ttsRes.exceptionOrNull()?.message ?: "تعذّر الصوت الذكي"} — تم التبديل إلى الصوت المحلي."
-                            )
-                        }
                     }
+                    // Silent fallback to local Android TTS
+                    geminiFailed = true
+                    prefetchedDeferred?.cancel()
+                    prefetchedDeferred = null
                 }
 
                 speakSingleSentenceViaTts(story.sentences[idx].text)
@@ -350,24 +374,48 @@ class ReadingViewModel(
             )
         }
 
-    fun stopPlayback() {
+    private fun stopModelPlaybackOnly() {
         modelPlaybackJob?.cancel()
         modelPlaybackJob = null
         _uiState.update { it.copy(isPlayingModel = false, listenWordIdx = -1) }
-        ttsEngine.stop()
-        audioPlayer.stop()
+    }
+
+    fun stopPlayback() {
+        stopModelPlaybackOnly()
+        wordSpeaker.stop()
     }
 
     fun speakWord(word: String) {
-        ttsEngine.speakWord(word)
+        if (_uiState.value.isListening || _uiState.value.isRetryingWrongWords) return
+        wordSpeaker.speak(
+            rawWord = word,
+            scope = viewModelScope,
+            onBeforePlay = { stopModelPlaybackOnly() }
+        )
+    }
+
+    private fun hasHeardAnySpeech(capture: ReadingCaptureResult): Boolean {
+        if (ArabicTextUtils.normalizeForReading(capture.primaryTranscript).isNotBlank()) {
+            return true
+        }
+        return capture.alternatives.any { ArabicTextUtils.normalizeForReading(it).isNotBlank() }
+    }
+
+    private fun deleteUnloggedWavIfAny(wavFileName: String?) {
+        if (!wavFileName.isNullOrBlank()) {
+            runCatching { WavRecorder.getRecordingFile(appContext, wavFileName).delete() }
+        }
     }
 
     // --- Step 2: Read one sentence at a time ---
     fun startSentenceRecording() {
+        stopPlayback()
         val settings = _uiState.value.settings
         _uiState.update {
             it.copy(
                 isListening = true,
+                isMicReady = false,
+                micRmsLevel = 0f,
                 livePartialText = "",
                 listenError = null
             )
@@ -377,6 +425,12 @@ class ReadingViewModel(
             scope = viewModelScope,
             onLivePartial = { partial ->
                 _uiState.update { it.copy(livePartialText = partial) }
+            },
+            onMicReady = {
+                _uiState.update { it.copy(isMicReady = true) }
+            },
+            onRmsLevel = { rms ->
+                _uiState.update { it.copy(micRmsLevel = rms) }
             }
         )
     }
@@ -386,21 +440,31 @@ class ReadingViewModel(
         val idx = _uiState.value.readSentenceIdx
         val sentence = story.sentences.getOrNull(idx) ?: return
 
-        _uiState.update { it.copy(isListening = false, isTranscribing = true) }
+        _uiState.update {
+            it.copy(
+                isListening = false,
+                isMicReady = false,
+                micRmsLevel = 0f,
+                isTranscribing = true
+            )
+        }
 
         viewModelScope.launch {
             val capture = readingCoordinator.stopAndTranscribe()
-            if (capture.primaryTranscript.isBlank() && capture.errorMessage != null) {
+            if (!hasHeardAnySpeech(capture)) {
+                deleteUnloggedWavIfAny(capture.wavFileName)
                 _uiState.update {
                     it.copy(
                         isTranscribing = false,
-                        listenError = capture.errorMessage
+                        livePartialText = "",
+                        listenError = EMPTY_SPEECH_RETRY_MESSAGE
                     )
                 }
                 return@launch
             }
 
-            val allHeard = listOf(capture.primaryTranscript) + capture.alternatives
+            val allHeard = (listOf(capture.primaryTranscript) + capture.alternatives)
+                .filter { it.isNotBlank() }
             val aligned = alignReadingDetailed(sentence.text, allHeard)
 
             val attemptId = repository.logReadingAttempt(
@@ -418,23 +482,31 @@ class ReadingViewModel(
                 engineNote = capture.engineNote
             )
 
+            val settings = _uiState.value.settings
+            val aiReady = settings.aiEnabled && settings.hasApiKey
+            val verbatim = capture.geminiTranscript?.takeIf { it.isNotBlank() }
+                ?: capture.primaryTranscript
+
             val record = SentenceAttemptRecord(
                 attemptId = attemptId,
                 sentenceId = sentence.id,
                 expectedSentence = sentence.text,
+                transcriptUsed = verbatim,
                 words = aligned.wordResults,
                 extraWords = aligned.extraWords,
-                durationMs = capture.durationMs
+                durationMs = capture.durationMs,
+                isLoadingAiFeedback = aiReady,
+                aiFeedback = null
             )
 
             val updatedAttempts = _uiState.value.sentenceAttempts
                 .filterNot { it.sentenceId == sentence.id } + record
 
-            val nextIdx = idx + 1
-            val doneAllSentences = nextIdx >= story.sentences.size
+            val allSentencesAttempted = story.sentences.all { s ->
+                updatedAttempts.any { it.sentenceId == s.id }
+            }
 
-            if (doneAllSentences) {
-                // Record initial full-text summary as reading #1 if none yet
+            if (allSentencesAttempted && _uiState.value.runSummaries.none { it.readingNumber == 1 }) {
                 val allWords = updatedAttempts.flatMap { it.words }
                 val totalMs = updatedAttempts.sumOf { it.durationMs }.coerceAtLeast(1000L)
                 val metrics = computeReadingMetrics(allWords, totalMs)
@@ -444,16 +516,13 @@ class ReadingViewModel(
                     accuracy = metrics.accuracy,
                     wcpm = metrics.wcpm
                 )
-                val summaries = listOf(
-                    ReadingRunSummary(1, metrics.accuracy, metrics.wcpm)
-                )
                 _uiState.update {
                     it.copy(
                         isTranscribing = false,
                         sentenceAttempts = updatedAttempts,
-                        runSummaries = summaries,
+                        runSummaries = listOf(ReadingRunSummary(1, metrics.accuracy, metrics.wcpm)),
                         reReadCount = 1,
-                        currentStep = ReadingStep.CORRECT
+                        livePartialText = ""
                     )
                 }
             } else {
@@ -461,11 +530,60 @@ class ReadingViewModel(
                     it.copy(
                         isTranscribing = false,
                         sentenceAttempts = updatedAttempts,
-                        readSentenceIdx = nextIdx,
                         livePartialText = ""
                     )
                 }
             }
+
+            if (aiReady) {
+                fetchSentenceAiFeedbackAsync(
+                    attemptId = attemptId,
+                    sentenceId = sentence.id,
+                    expectedSentence = sentence.text,
+                    verbatimTranscript = verbatim,
+                    wordResults = aligned.wordResults,
+                    modelId = settings.modelsConfig.coachModel
+                )
+            }
+        }
+    }
+
+    private fun fetchSentenceAiFeedbackAsync(
+        attemptId: Long,
+        sentenceId: String,
+        expectedSentence: String,
+        verbatimTranscript: String,
+        wordResults: List<WordResult>,
+        modelId: String
+    ) {
+        viewModelScope.launch {
+            val feedback = aiProvider.generateSentenceReadingFeedback(
+                expectedSentence = expectedSentence,
+                verbatimTranscript = verbatimTranscript,
+                wordResults = wordResults,
+                modelId = modelId
+            ).getOrNull()?.takeIf { it.noteAr.isNotBlank() }
+
+            _uiState.update { state ->
+                val updated = state.sentenceAttempts.map { rec ->
+                    if (rec.sentenceId == sentenceId && rec.attemptId == attemptId) {
+                        rec.copy(isLoadingAiFeedback = false, aiFeedback = feedback)
+                    } else {
+                        rec
+                    }
+                }
+                state.copy(sentenceAttempts = updated)
+            }
+        }
+    }
+
+    fun advanceFromCurrentReadSentence() {
+        val story = _uiState.value.story ?: return
+        val nextIdx = _uiState.value.readSentenceIdx + 1
+        if (nextIdx >= story.sentences.size) {
+            selectStep(ReadingStep.CORRECT)
+        } else {
+            selectSentenceToRead(nextIdx)
         }
     }
 
@@ -475,6 +593,8 @@ class ReadingViewModel(
             it.copy(
                 readSentenceIdx = index,
                 isListening = false,
+                isMicReady = false,
+                micRmsLevel = 0f,
                 livePartialText = "",
                 listenError = null
             )
@@ -494,23 +614,31 @@ class ReadingViewModel(
                 w
             }
         }
-        val updatedAttempt = target.copy(words = updatedWords)
+        val updatedFeedback = target.aiFeedback?.let { fb ->
+            fb.copy(likelyCorrectWordPositions = fb.likelyCorrectWordPositions - wordPosition)
+        }
+        val updatedAttempt = target.copy(words = updatedWords, aiFeedback = updatedFeedback)
         val newAttempts = currentAttempts.map { if (it.sentenceId == sentenceId) updatedAttempt else it }
         _uiState.update { it.copy(sentenceAttempts = newAttempts) }
 
         viewModelScope.launch {
             repository.updateAttemptOverride(target.attemptId, updatedWords, overriddenWord)
-            // Update reading #1 summary if overridden
             val story = _uiState.value.story ?: return@launch
-            val allWords = newAttempts.flatMap { it.words }
-            val totalMs = newAttempts.sumOf { it.durationMs }.coerceAtLeast(1000L)
-            val metrics = computeReadingMetrics(allWords, totalMs)
-            repository.recordReadingSessionSummary(story.id, 1, metrics.accuracy, metrics.wcpm)
-            _uiState.update { state ->
-                val updatedSummaries = state.runSummaries.map {
-                    if (it.readingNumber == 1) ReadingRunSummary(1, metrics.accuracy, metrics.wcpm) else it
+            if (story.sentences.all { s -> newAttempts.any { it.sentenceId == s.id } }) {
+                val allWords = newAttempts.flatMap { it.words }
+                val totalMs = newAttempts.sumOf { it.durationMs }.coerceAtLeast(1000L)
+                val metrics = computeReadingMetrics(allWords, totalMs)
+                repository.recordReadingSessionSummary(story.id, 1, metrics.accuracy, metrics.wcpm)
+                _uiState.update { state ->
+                    val updatedSummaries = if (state.runSummaries.any { it.readingNumber == 1 }) {
+                        state.runSummaries.map {
+                            if (it.readingNumber == 1) ReadingRunSummary(1, metrics.accuracy, metrics.wcpm) else it
+                        }
+                    } else {
+                        listOf(ReadingRunSummary(1, metrics.accuracy, metrics.wcpm)) + state.runSummaries
+                    }
+                    state.copy(runSummaries = updatedSummaries)
                 }
-                state.copy(runSummaries = updatedSummaries)
             }
         }
     }
@@ -521,11 +649,22 @@ class ReadingViewModel(
             .filter { it.status != WordStatus.CORRECT }
         if (wrongWords.isEmpty()) return
 
-        _uiState.update { it.copy(isRetryingWrongWords = true, retryMessage = null, livePartialText = "") }
+        stopPlayback()
+        _uiState.update {
+            it.copy(
+                isRetryingWrongWords = true,
+                isMicReady = false,
+                micRmsLevel = 0f,
+                retryMessage = null,
+                livePartialText = ""
+            )
+        }
         readingCoordinator.startCapture(
             settings = _uiState.value.settings,
             scope = viewModelScope,
-            onLivePartial = { partial -> _uiState.update { it.copy(livePartialText = partial) } }
+            onLivePartial = { partial -> _uiState.update { it.copy(livePartialText = partial) } },
+            onMicReady = { _uiState.update { it.copy(isMicReady = true) } },
+            onRmsLevel = { rms -> _uiState.update { it.copy(micRmsLevel = rms) } }
         )
     }
 
@@ -536,10 +675,30 @@ class ReadingViewModel(
         }
         val expectedJoined = wrongItems.joinToString(" ") { it.second.expectedWord }
 
-        _uiState.update { it.copy(isRetryingWrongWords = false, isTranscribing = true) }
+        _uiState.update {
+            it.copy(
+                isRetryingWrongWords = false,
+                isMicReady = false,
+                micRmsLevel = 0f,
+                isTranscribing = true
+            )
+        }
         viewModelScope.launch {
             val capture = readingCoordinator.stopAndTranscribe()
-            val allHeard = listOf(capture.primaryTranscript) + capture.alternatives
+            if (!hasHeardAnySpeech(capture)) {
+                deleteUnloggedWavIfAny(capture.wavFileName)
+                _uiState.update {
+                    it.copy(
+                        isTranscribing = false,
+                        livePartialText = "",
+                        retryMessage = EMPTY_SPEECH_RETRY_MESSAGE
+                    )
+                }
+                return@launch
+            }
+
+            val allHeard = (listOf(capture.primaryTranscript) + capture.alternatives)
+                .filter { it.isNotBlank() }
             val aligned = alignReadingDetailed(expectedJoined, allHeard)
 
             repository.logReadingAttempt(
@@ -557,7 +716,6 @@ class ReadingViewModel(
                 engineNote = capture.engineNote
             )
 
-            // Mark any words correctly re-read as CORRECT
             val fixedPairs = wrongItems.zip(aligned.wordResults)
                 .filter { (_, result) -> result.status == WordStatus.CORRECT }
                 .map { (pair, _) -> pair.first to pair.second.position }
@@ -591,28 +749,52 @@ class ReadingViewModel(
     // --- Step 4: Re-read full text up to 3 times ---
     fun startFullReReading() {
         if (_uiState.value.reReadCount >= MasteryConfig.MAX_RE_READINGS) return
-        _uiState.update { it.copy(isListening = true, livePartialText = "", listenError = null) }
+        stopPlayback()
+        _uiState.update {
+            it.copy(
+                isListening = true,
+                isMicReady = false,
+                micRmsLevel = 0f,
+                livePartialText = "",
+                listenError = null
+            )
+        }
         readingCoordinator.startCapture(
             settings = _uiState.value.settings,
             scope = viewModelScope,
-            onLivePartial = { partial -> _uiState.update { it.copy(livePartialText = partial) } }
+            onLivePartial = { partial -> _uiState.update { it.copy(livePartialText = partial) } },
+            onMicReady = { _uiState.update { it.copy(isMicReady = true) } },
+            onRmsLevel = { rms -> _uiState.update { it.copy(micRmsLevel = rms) } }
         )
     }
 
     fun finishFullReReading() {
         val story = _uiState.value.story ?: return
-        _uiState.update { it.copy(isListening = false, isTranscribing = true) }
+        _uiState.update {
+            it.copy(
+                isListening = false,
+                isMicReady = false,
+                micRmsLevel = 0f,
+                isTranscribing = true
+            )
+        }
 
         viewModelScope.launch {
             val capture = readingCoordinator.stopAndTranscribe()
-            if (capture.primaryTranscript.isBlank() && capture.errorMessage != null) {
+            if (!hasHeardAnySpeech(capture)) {
+                deleteUnloggedWavIfAny(capture.wavFileName)
                 _uiState.update {
-                    it.copy(isTranscribing = false, listenError = capture.errorMessage)
+                    it.copy(
+                        isTranscribing = false,
+                        livePartialText = "",
+                        listenError = EMPTY_SPEECH_RETRY_MESSAGE
+                    )
                 }
                 return@launch
             }
 
-            val allHeard = listOf(capture.primaryTranscript) + capture.alternatives
+            val allHeard = (listOf(capture.primaryTranscript) + capture.alternatives)
+                .filter { it.isNotBlank() }
             val aligned = alignReadingDetailed(story.fullText, allHeard)
             val metrics = computeReadingMetrics(aligned.wordResults, capture.durationMs)
             val nextRunNumber = _uiState.value.reReadCount + 1
@@ -656,7 +838,8 @@ class ReadingViewModel(
                     isTranscribing = false,
                     reReadCount = nextRunNumber,
                     runSummaries = newList,
-                    reReadFeedback = feedback
+                    reReadFeedback = feedback,
+                    listenError = null
                 )
             }
         }
@@ -731,10 +914,16 @@ class ReadingViewModel(
                 }
                 aiProvider.generateCoachFeedback(summary, settings.modelsConfig.coachModel)
                     .onSuccess { msg ->
-                        _uiState.update { it.copy(coachFeedback = msg, isLoadingCoach = false) }
+                        _uiState.update {
+                            it.copy(
+                                coachFeedback = msg.takeIf { s -> s.isNotBlank() },
+                                isLoadingCoach = false
+                            )
+                        }
                     }
-                    .onFailure { err ->
-                        _uiState.update { it.copy(coachFeedback = err.message, isLoadingCoach = false) }
+                    .onFailure {
+                        // Silent fallback when AI fails
+                        _uiState.update { it.copy(coachFeedback = null, isLoadingCoach = false) }
                     }
             }
         }
@@ -748,6 +937,7 @@ class ReadingViewModel(
 
     companion object {
         const val GEMINI_SLOW_SPEED = 0.75f
+        const val EMPTY_SPEECH_RETRY_MESSAGE = "لم أسمعك جيدًا، أعِد المحاولة"
     }
 
     class Factory(
@@ -758,6 +948,7 @@ class ReadingViewModel(
         private val bundledContent: BundledContent,
         private val ttsEngine: TtsEngine,
         private val audioPlayer: AudioPlayer,
+        private val wordSpeaker: WordSpeaker,
         private val readingCoordinator: ReadingCoordinator,
         private val aiProvider: AiProvider
     ) : ViewModelProvider.Factory {
@@ -771,6 +962,7 @@ class ReadingViewModel(
                 bundledContent = bundledContent,
                 ttsEngine = ttsEngine,
                 audioPlayer = audioPlayer,
+                wordSpeaker = wordSpeaker,
                 readingCoordinator = readingCoordinator,
                 aiProvider = aiProvider
             ) as T

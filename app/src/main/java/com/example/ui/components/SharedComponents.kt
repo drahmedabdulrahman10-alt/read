@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -25,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +38,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -268,6 +272,62 @@ fun SimpleBarChart(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TtsArabicNoticeCard(
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("tts_arabic_notice_card"),
+        color = CalmAmberContainer,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, CalmAmber.copy(alpha = 0.4f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "لا يتوفر صوت عربي جاهز في محرّك النطق على هذا الهاتف حاليًا. يمكنك اختيار محرّك Google أو تثبيت حزمة العربية من إعدادات النطق.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = DeepNavy
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        runCatching {
+                            context.startActivity(
+                                Intent("com.android.settings.TTS_SETTINGS")
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.onFailure {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("open_tts_settings_button")
+                ) {
+                    Text("إعدادات النطق")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("إخفاء", color = MutedNavy)
                 }
             }
         }

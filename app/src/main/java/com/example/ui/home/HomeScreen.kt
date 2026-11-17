@@ -85,7 +85,7 @@ fun HomeScreen(
     viewModel: HomeViewModel,
     onOpenReading: (String) -> Unit,
     onOpenDictation: (String, DictationMode, DictationInputMethod) -> Unit,
-    onOpenParent: () -> Unit
+    onOpenParent: (Boolean) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -113,7 +113,7 @@ fun HomeScreen(
                 },
                 actions = {
                     IconButton(
-                        onClick = onOpenParent,
+                        onClick = { onOpenParent(false) },
                         modifier = Modifier.testTag("parent_area_button")
                     ) {
                         Icon(
@@ -149,7 +149,7 @@ fun HomeScreen(
                 if (state.showOptionalAiCard) {
                     item(key = "optional_ai_card") {
                         OptionalAiCard(
-                            onSetup = onOpenParent,
+                            onSetup = { onOpenParent(true) },
                             onDismiss = { viewModel.dismissOptionalAiCard() }
                         )
                     }
@@ -218,7 +218,7 @@ private fun OptionalAiCard(
                     onClick = onSetup,
                     modifier = Modifier.testTag("optional_ai_setup_button")
                 ) {
-                    Text("إعداد")
+                    Text("تفعيل الذكاء الاصطناعي")
                 }
                 TextButton(
                     onClick = onDismiss,

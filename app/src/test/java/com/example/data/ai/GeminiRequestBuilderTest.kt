@@ -114,4 +114,35 @@ class GeminiRequestBuilderTest {
         assertTrue(GeminiRequestBuilder.isRiffWav(wavBytes))
         assertFalse(GeminiRequestBuilder.isRiffWav(pcmBytes))
     }
+
+    @Test
+    fun `parseSentenceAiFeedback parses json and filters likelyCorrectPositions to non-correct words`() {
+        val json = """
+            ```json
+            {"noteAr": "نطقتَ كلمة الملعب بفتح الميم، وربما كان المحرّك متشددًا في كلمة سامي.", "likelyCorrectPositions": [0, 1, 3]}
+            ```
+        """.trimIndent()
+        val parsed = GeminiRequestBuilder.parseSentenceAiFeedback(
+            rawResponse = json,
+            validNonCorrectPositions = setOf(1, 3)
+        )
+        assertTrue(parsed.noteAr.contains("الملعب"))
+        assertEquals(setOf(1, 3), parsed.likelyCorrectWordPositions)
+
+        val plainFallback = GeminiRequestBuilder.parseSentenceAiFeedback(
+            rawResponse = "أحسنت القراءة، انتبه فقط لكسر اللام.",
+            validNonCorrectPositions = setOf(2)
+        )
+        assertEquals("أحسنت القراءة، انتبه فقط لكسر اللام.", plainFallback.noteAr)
+        assertTrue(plainFallback.likelyCorrectWordPositions.isEmpty())
+    }
+
+    @Test
+    fun `wordCacheKey distinguishes diacritics and voice`() {
+        val k1 = GeminiRequestBuilder.wordCacheKey("المَلْعَبِ", "gemini-3.8-flash-tts", "Vindemiatrix")
+        val k2 = GeminiRequestBuilder.wordCacheKey("المَلْعَبُ", "gemini-3.8-flash-tts", "Vindemiatrix")
+        val k3 = GeminiRequestBuilder.wordCacheKey("المَلْعَبِ", "gemini-3.8-flash-tts", "Aoede")
+        assertFalse(k1 == k2)
+        assertFalse(k1 == k3)
+    }
 }

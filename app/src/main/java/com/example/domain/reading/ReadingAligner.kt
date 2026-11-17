@@ -10,25 +10,80 @@ fun alignReading(expected: String, heard: List<String>): List<WordResult> {
     return alignReadingDetailed(expected, heard).wordResults
 }
 
-private fun tokenizeDisplayAndNormPairs(text: String): List<Pair<String, String>> {
+private fun tokenizeExpectedDisplayAndNormPairs(text: String): List<Pair<String, String>> {
     return ArabicTextUtils.tokenizeRawWords(text)
         .map { display -> display to ArabicTextUtils.normalizeForReading(display) }
         .filter { (_, norm) -> norm.isNotEmpty() }
 }
 
+private fun tokenizeHeardDisplayAndNormPairs(text: String): List<Pair<String, String>> {
+    val rawPairs = ArabicTextUtils.tokenizeRawWords(text)
+        .map { display -> display to ArabicTextUtils.normalizeForReading(display) }
+        .filter { (_, norm) -> norm.isNotEmpty() }
+    if (rawPairs.size <= 1) return rawPairs
+
+    val merged = ArrayList<Pair<String, String>>(rawPairs.size)
+    var pendingDisplay = ""
+    var pendingNorm = ""
+
+    for ((display, norm) in rawPairs) {
+        when {
+            pendingNorm.isEmpty() && norm in ArabicTextUtils.SPLIT_PREFIX_TOKENS -> {
+                pendingDisplay = display
+                pendingNorm = norm
+            }
+            (pendingNorm == "و" || pendingNorm == "ف") && norm == "ال" -> {
+                pendingDisplay = "$pendingDisplay $display"
+                pendingNorm += "ال"
+            }
+            pendingNorm.isNotEmpty() && norm in ArabicTextUtils.SPLIT_PREFIX_TOKENS -> {
+                merged.add(pendingDisplay to pendingNorm)
+                pendingDisplay = display
+                pendingNorm = norm
+            }
+            pendingNorm.isNotEmpty() -> {
+                merged.add("$pendingDisplay $display" to (pendingNorm + norm))
+                pendingDisplay = ""
+                pendingNorm = ""
+            }
+            else -> {
+                merged.add(display to norm)
+            }
+        }
+    }
+    if (pendingNorm.isNotEmpty()) {
+        merged.add(pendingDisplay to pendingNorm)
+    }
+    return merged
+}
+
+private sealed interface AlignedStep {
+    data class OneToOne(val expIdx: Int, val heardIdx: Int) : AlignedStep
+    data class MergedExpectedToHeard(val expIndices: List<Int>, val heardIdx: Int) : AlignedStep
+    data class SkippedExpected(val expIdx: Int) : AlignedStep
+    data class ExtraHeard(val heardIdx: Int) : AlignedStep
+}
+
+private fun canMergeTwoExpected(firstNorm: String, secondNorm: String): Boolean {
+    return firstNorm in ArabicTextUtils.SPLIT_PREFIX_TOKENS && secondNorm.isNotEmpty()
+}
+
+private fun canMergeThreeExpected(firstNorm: String, secondNorm: String, thirdNorm: String): Boolean {
+    return (firstNorm == "و" || firstNorm == "ف") && secondNorm == "ال" && thirdNorm.isNotEmpty()
+}
+
 fun alignReadingDetailed(expected: String, heard: List<String>): ReadingAlignmentResult {
-    val expectedWords = tokenizeDisplayAndNormPairs(expected)
-    val primaryHeardWords = tokenizeDisplayAndNormPairs(heard.firstOrNull().orEmpty())
+    val expectedWords = tokenizeExpectedDisplayAndNormPairs(expected)
+    val primaryHeardWords = tokenizeHeardDisplayAndNormPairs(heard.firstOrNull().orEmpty())
 
     if (expectedWords.isEmpty()) {
         return ReadingAlignmentResult(emptyList(), primaryHeardWords.map { it.first })
     }
 
     val alternativeTokensList = heard.drop(1).map { alt ->
-        tokenizeDisplayAndNormPairs(alt).map { (_, norm) -> norm }
+        tokenizeHeardDisplayAndNormPairs(alt).map { (_, norm) -> norm }
     }
 
-    // Dynamic programming word alignment between expectedWords and primaryHeardWords
     val n = expectedWords.size
     val m = primaryHeardWords.size
     val dp = Array(n + 1) { IntArray(m + 1) }
@@ -39,60 +94,116 @@ fun alignReadingDetailed(expected: String, heard: List<String>): ReadingAlignmen
     for (i in 1..n) {
         for (j in 1..m) {
             val matchCost = if (wordsMatchForReading(expectedWords[i - 1].second, primaryHeardWords[j - 1].second)) 0 else 1
-            dp[i][j] = minOf(
-                dp[i - 1][j - 1] + matchCost, // match or substitute
-                dp[i - 1][j] + 1,             // delete expected (SKIPPED)
-                dp[i][j - 1] + 1              // insert heard (EXTRA)
+            var best = minOf(
+                dp[i - 1][j - 1] + matchCost,
+                dp[i - 1][j] + 1,
+                dp[i][j - 1] + 1
             )
+            if (i >= 2 && canMergeTwoExpected(expectedWords[i - 2].second, expectedWords[i - 1].second)) {
+                val combined = expectedWords[i - 2].second + expectedWords[i - 1].second
+                if (wordsMatchForReading(combined, primaryHeardWords[j - 1].second)) {
+                    best = minOf(best, dp[i - 2][j - 1])
+                }
+            }
+            if (i >= 3 && canMergeThreeExpected(
+                    expectedWords[i - 3].second,
+                    expectedWords[i - 2].second,
+                    expectedWords[i - 1].second
+                )
+            ) {
+                val combined = expectedWords[i - 3].second + expectedWords[i - 2].second + expectedWords[i - 1].second
+                if (wordsMatchForReading(combined, primaryHeardWords[j - 1].second)) {
+                    best = minOf(best, dp[i - 3][j - 1])
+                }
+            }
+            dp[i][j] = best
         }
     }
 
-    // Backtrack alignment
-    val alignedPairs = ArrayList<Pair<Int?, Int?>>()
+    val steps = ArrayList<AlignedStep>()
     var i = n
     var j = m
     while (i > 0 || j > 0) {
         when {
+            i >= 3 && j >= 1 &&
+                canMergeThreeExpected(
+                    expectedWords[i - 3].second,
+                    expectedWords[i - 2].second,
+                    expectedWords[i - 1].second
+                ) &&
+                wordsMatchForReading(
+                    expectedWords[i - 3].second + expectedWords[i - 2].second + expectedWords[i - 1].second,
+                    primaryHeardWords[j - 1].second
+                ) &&
+                dp[i][j] == dp[i - 3][j - 1] -> {
+                steps.add(AlignedStep.MergedExpectedToHeard(listOf(i - 3, i - 2, i - 1), j - 1))
+                i -= 3
+                j -= 1
+            }
+            i >= 2 && j >= 1 &&
+                canMergeTwoExpected(expectedWords[i - 2].second, expectedWords[i - 1].second) &&
+                wordsMatchForReading(
+                    expectedWords[i - 2].second + expectedWords[i - 1].second,
+                    primaryHeardWords[j - 1].second
+                ) &&
+                dp[i][j] == dp[i - 2][j - 1] -> {
+                steps.add(AlignedStep.MergedExpectedToHeard(listOf(i - 2, i - 1), j - 1))
+                i -= 2
+                j -= 1
+            }
             i > 0 && j > 0 -> {
                 val matchCost = if (wordsMatchForReading(expectedWords[i - 1].second, primaryHeardWords[j - 1].second)) 0 else 1
                 if (dp[i][j] == dp[i - 1][j - 1] + matchCost) {
-                    alignedPairs.add((i - 1) to (j - 1))
+                    steps.add(AlignedStep.OneToOne(i - 1, j - 1))
                     i--
                     j--
                 } else if (dp[i][j] == dp[i - 1][j] + 1) {
-                    alignedPairs.add((i - 1) to null)
+                    steps.add(AlignedStep.SkippedExpected(i - 1))
                     i--
                 } else {
-                    alignedPairs.add(null to (j - 1))
+                    steps.add(AlignedStep.ExtraHeard(j - 1))
                     j--
                 }
             }
             i > 0 -> {
-                alignedPairs.add((i - 1) to null)
+                steps.add(AlignedStep.SkippedExpected(i - 1))
                 i--
             }
             else -> {
-                alignedPairs.add(null to (j - 1))
+                steps.add(AlignedStep.ExtraHeard(j - 1))
                 j--
             }
         }
     }
-    alignedPairs.reverse()
+    steps.reverse()
 
-    val results = ArrayList<WordResult>()
+    val results = ArrayList<WordResult>(n)
     val extraWords = ArrayList<String>()
 
-    for ((expIdx, heardIdx) in alignedPairs) {
-        if (expIdx != null) {
-            val (expectedWord, expNorm) = expectedWords[expIdx]
-
-            if (heardIdx != null) {
+    for (step in steps) {
+        when (step) {
+            is AlignedStep.MergedExpectedToHeard -> {
+                for (expIdx in step.expIndices) {
+                    val (expectedWord, _) = expectedWords[expIdx]
+                    results.add(
+                        WordResult(
+                            position = expIdx,
+                            expectedWord = expectedWord,
+                            heardWord = expectedWord,
+                            status = WordStatus.CORRECT
+                        )
+                    )
+                }
+            }
+            is AlignedStep.OneToOne -> {
+                val expIdx = step.expIdx
+                val heardIdx = step.heardIdx
+                val (expectedWord, expNorm) = expectedWords[expIdx]
                 val (heardDisplay, heardNorm) = primaryHeardWords[heardIdx]
                 val matchedPrimary = wordsMatchForReading(expNorm, heardNorm)
-                val matchedAlt = !matchedPrimary && matchesAnyAlternative(
-                    expNorm = expNorm,
+                val matchedAlt = !matchedPrimary && matchesExpectedInAlternatives(
+                    expectedWords = expectedWords,
                     expectedIndex = expIdx,
-                    expectedTotal = n,
                     alternatives = alternativeTokensList
                 )
 
@@ -105,12 +216,13 @@ fun alignReadingDetailed(expected: String, heard: List<String>): ReadingAlignmen
                         status = status
                     )
                 )
-            } else {
-                // Skipped in primary transcript; check if any alternative actually heard this word
-                val matchedAlt = matchesAnyAlternative(
-                    expNorm = expNorm,
+            }
+            is AlignedStep.SkippedExpected -> {
+                val expIdx = step.expIdx
+                val (expectedWord, _) = expectedWords[expIdx]
+                val matchedAlt = matchesExpectedInAlternatives(
+                    expectedWords = expectedWords,
                     expectedIndex = expIdx,
-                    expectedTotal = n,
                     alternatives = alternativeTokensList
                 )
                 results.add(
@@ -122,8 +234,9 @@ fun alignReadingDetailed(expected: String, heard: List<String>): ReadingAlignmen
                     )
                 )
             }
-        } else if (heardIdx != null) {
-            extraWords.add(primaryHeardWords[heardIdx].first)
+            is AlignedStep.ExtraHeard -> {
+                extraWords.add(primaryHeardWords[step.heardIdx].first)
+            }
         }
     }
 
@@ -148,15 +261,26 @@ private fun wordsMatchForReading(expectedNorm: String, heardNorm: String): Boole
     return false
 }
 
-private fun matchesAnyAlternative(
-    expNorm: String,
+private fun matchesExpectedInAlternatives(
+    expectedWords: List<Pair<String, String>>,
     expectedIndex: Int,
-    expectedTotal: Int,
     alternatives: List<List<String>>
 ): Boolean {
+    val expNorm = expectedWords[expectedIndex].second
+    val expectedTotal = expectedWords.size
+
+    val candidateNorms = buildList {
+        add(expNorm)
+        if (expNorm in ArabicTextUtils.SPLIT_PREFIX_TOKENS && expectedIndex + 1 < expectedTotal) {
+            add(expNorm + expectedWords[expectedIndex + 1].second)
+        }
+        if (expectedIndex >= 1 && expectedWords[expectedIndex - 1].second in ArabicTextUtils.SPLIT_PREFIX_TOKENS) {
+            add(expectedWords[expectedIndex - 1].second + expNorm)
+        }
+    }
+
     for (altTokens in alternatives) {
         if (altTokens.isEmpty()) continue
-        // Allow slight shift when words were inserted/skipped
         val estimatedPos = if (expectedTotal > 0) {
             (expectedIndex * altTokens.size) / expectedTotal
         } else {
@@ -165,7 +289,7 @@ private fun matchesAnyAlternative(
         val windowStart = (minOf(expectedIndex, estimatedPos) - 2).coerceAtLeast(0)
         val windowEnd = (maxOf(expectedIndex, estimatedPos) + 2).coerceAtMost(altTokens.lastIndex)
         for (k in windowStart..windowEnd) {
-            if (wordsMatchForReading(expNorm, altTokens[k])) {
+            if (candidateNorms.any { cand -> wordsMatchForReading(cand, altTokens[k]) }) {
                 return true
             }
         }

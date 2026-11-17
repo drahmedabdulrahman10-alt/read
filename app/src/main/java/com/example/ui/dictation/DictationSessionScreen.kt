@@ -86,7 +86,9 @@ import com.example.domain.model.CharDiffPart
 import com.example.domain.model.DictationInputMethod
 import com.example.domain.model.DictationMode
 import com.example.domain.model.DictationResult
+import com.example.domain.reading.ArabicTextUtils
 import com.example.ui.components.PermissionRationaleCard
+import com.example.ui.components.TtsArabicNoticeCard
 import com.example.ui.components.UnreviewedBadge
 import com.example.ui.theme.CalmAmber
 import com.example.ui.theme.CalmAmberContainer
@@ -206,10 +208,17 @@ fun DictationSessionScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (state.showTtsArabicNotice) {
+                    TtsArabicNoticeCard(
+                        onDismiss = { viewModel.dismissTtsArabicNotice() }
+                    )
+                }
+
                 if (state.inputMethod == DictationInputMethod.SCREEN) {
                     ScreenDictationContent(
                         state = state,
                         onSpeak = { isReplay -> viewModel.speakCurrentSentence(isReplay) },
+                        onTapWord = { word -> viewModel.speakWord(word) },
                         onToggleSlow = { viewModel.toggleSlowMode() },
                         onObservedReady = { viewModel.markObservedReady() },
                         onTypedChange = { viewModel.updateTypedText(it) },
@@ -223,6 +232,7 @@ fun DictationSessionScreen(
                         state = state,
                         hasCameraPermission = hasCameraPermission,
                         onSpeak = { isReplay -> viewModel.speakCurrentSentence(isReplay) },
+                        onTapWord = { word -> viewModel.speakWord(word) },
                         onToggleSlow = { viewModel.toggleSlowMode() },
                         onObservedReady = { viewModel.markObservedReady() },
                         onNextAudioSentence = { viewModel.goToNextScreenSentence() },
@@ -256,6 +266,7 @@ fun DictationSessionScreen(
 private fun ScreenDictationContent(
     state: DictationUiState,
     onSpeak: (Boolean) -> Unit,
+    onTapWord: (String) -> Unit,
     onToggleSlow: () -> Unit,
     onObservedReady: () -> Unit,
     onTypedChange: (String) -> Unit,
@@ -267,6 +278,7 @@ private fun ScreenDictationContent(
     if (state.isSessionFinished) {
         DictationFinalSummary(
             state = state,
+            onTapWord = onTapWord,
             onOverrideWord = onOverrideWord,
             onDone = onBack
         )
@@ -407,6 +419,8 @@ private fun ScreenDictationContent(
     } else {
         DictationSentenceResultsCard(
             item = currentChecked,
+            speakingWord = state.speakingWord,
+            onTapWord = onTapWord,
             onOverrideWord = { pos -> onOverrideWord(currentChecked.sentenceIndex, pos) }
         )
         Button(
@@ -422,12 +436,69 @@ private fun ScreenDictationContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DictationSentenceResultsCard(
     item: LoggedDictationItem,
+    speakingWord: String?,
+    onTapWord: (String) -> Unit,
     onOverrideWord: (Int) -> Unit
 ) {
+    val rawDiacritizedWords = remember(item.expectedSentence) {
+        ArabicTextUtils.tokenizeRawWords(item.expectedSentence)
+    }
     val wrong = item.results.filter { !it.isCorrect }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = WarmSurface),
+        border = BorderStroke(1.dp, WarmBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "اضغط على أي كلمة لسماع نطقها:",
+                style = MaterialTheme.typography.labelLarge,
+                color = MutedNavy
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item.results.forEach { res ->
+                    val wordToSpeak = rawDiacritizedWords.getOrNull(res.position) ?: res.expectedWord
+                    val isSpeaking = !speakingWord.isNullOrBlank() &&
+                        ArabicTextUtils.cleanWordForSpeech(wordToSpeak) == speakingWord
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = when {
+                            isSpeaking -> LearnerBlueContainer
+                            res.isCorrect -> CalmGreenContainer
+                            else -> CorrectionRedContainer
+                        },
+                        border = if (isSpeaking) BorderStroke(2.dp, LearnerBlue) else null,
+                        modifier = Modifier.clickable { onTapWord(wordToSpeak) }
+                    ) {
+                        Text(
+                            text = wordToSpeak,
+                            fontFamily = StoryArabicFontFamily,
+                            fontSize = 22.sp,
+                            color = when {
+                                isSpeaking -> LearnerBlue
+                                res.isCorrect -> CalmGreen
+                                else -> CorrectionRed
+                            },
+                            fontWeight = if (isSpeaking) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     if (wrong.isEmpty()) {
         Surface(
             color = CalmGreenContainer,
@@ -450,8 +521,13 @@ private fun DictationSentenceResultsCard(
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             wrong.forEach { res ->
+                val wordToSpeak = rawDiacritizedWords.getOrNull(res.position) ?: res.expectedWord
+                val isSpeaking = !speakingWord.isNullOrBlank() &&
+                    ArabicTextUtils.cleanWordForSpeech(wordToSpeak) == speakingWord
                 DictationWordComparisonCard(
                     result = res,
+                    isSpeakingExpected = isSpeaking,
+                    onHearExpected = { onTapWord(wordToSpeak) },
                     onOverride = { onOverrideWord(res.position) }
                 )
             }
@@ -462,12 +538,19 @@ private fun DictationSentenceResultsCard(
 @Composable
 private fun DictationWordComparisonCard(
     result: DictationResult,
+    isSpeakingExpected: Boolean,
+    onHearExpected: () -> Unit,
     onOverride: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = WarmSurface),
-        border = BorderStroke(1.dp, CorrectionRed.copy(alpha = 0.35f))
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSpeakingExpected) LearnerBlueContainer else WarmSurface
+        ),
+        border = BorderStroke(
+            if (isSpeakingExpected) 2.dp else 1.dp,
+            if (isSpeakingExpected) LearnerBlue else CorrectionRed.copy(alpha = 0.35f)
+        )
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -498,15 +581,21 @@ private fun DictationWordComparisonCard(
                         )
                     }
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onHearExpected() }
+                        .padding(4.dp)
+                ) {
                     Text(
-                        text = "الصواب:",
+                        text = "الصواب (اضغط للسماع):",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MutedNavy
+                        color = if (isSpeakingExpected) LearnerBlue else MutedNavy
                     )
                     HighlightedWordText(
                         parts = result.expectedHighlights,
-                        baseColor = DeepNavy,
+                        baseColor = if (isSpeakingExpected) LearnerBlue else DeepNavy,
                         highlightColor = CalmGreen
                     )
                 }
@@ -532,11 +621,16 @@ private fun DictationWordComparisonCard(
                     color = DeepNavy
                 )
             }
-            OutlinedButton(
-                onClick = onOverride,
-                modifier = Modifier.testTag("override_dictation_${result.position}")
-            ) {
-                Text("كتبتُها صحيحة")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onHearExpected) {
+                    Text("اسمعها")
+                }
+                OutlinedButton(
+                    onClick = onOverride,
+                    modifier = Modifier.testTag("override_dictation_${result.position}")
+                ) {
+                    Text("كتبتُها صحيحة")
+                }
             }
         }
     }
@@ -577,6 +671,7 @@ private fun HighlightedWordText(
 @Composable
 private fun DictationFinalSummary(
     state: DictationUiState,
+    onTapWord: (String) -> Unit,
     onOverrideWord: (Int, Int) -> Unit,
     onDone: () -> Unit
 ) {
@@ -623,6 +718,8 @@ private fun DictationFinalSummary(
     state.checkedItems.forEach { item ->
         DictationSentenceResultsCard(
             item = item,
+            speakingWord = state.speakingWord,
+            onTapWord = onTapWord,
             onOverrideWord = { pos -> onOverrideWord(item.sentenceIndex, pos) }
         )
     }
@@ -638,6 +735,7 @@ private fun PaperDictationContent(
     state: DictationUiState,
     hasCameraPermission: Boolean,
     onSpeak: (Boolean) -> Unit,
+    onTapWord: (String) -> Unit,
     onToggleSlow: () -> Unit,
     onObservedReady: () -> Unit,
     onNextAudioSentence: () -> Unit,
@@ -663,6 +761,56 @@ private fun PaperDictationContent(
                 Text("تم حفظ تصحيح الإملاء الورقي", style = MaterialTheme.typography.titleLarge, color = CalmGreen)
                 val wrongCount = state.paperWords.count { it.isMarkedWrong }
                 Text("عدد الكلمات المحددة للمراجعة: $wrongCount", style = MaterialTheme.typography.bodyLarge, color = DeepNavy)
+            }
+        }
+        if (state.paperWords.isNotEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = WarmSurface),
+                border = BorderStroke(1.dp, WarmBorder)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "اضغط على أي كلمة لسماع نطقها:",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MutedNavy
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        state.paperWords.forEach { pw ->
+                            val isSpeaking = !state.speakingWord.isNullOrBlank() &&
+                                ArabicTextUtils.cleanWordForSpeech(pw.word) == state.speakingWord
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = when {
+                                    isSpeaking -> LearnerBlueContainer
+                                    pw.isMarkedWrong -> CorrectionRedContainer
+                                    else -> CalmGreenContainer
+                                },
+                                border = if (isSpeaking) BorderStroke(2.dp, LearnerBlue) else null,
+                                modifier = Modifier.clickable { onTapWord(pw.word) }
+                            ) {
+                                Text(
+                                    text = pw.word,
+                                    fontFamily = StoryArabicFontFamily,
+                                    fontSize = 20.sp,
+                                    color = when {
+                                        isSpeaking -> LearnerBlue
+                                        pw.isMarkedWrong -> CorrectionRed
+                                        else -> CalmGreen
+                                    },
+                                    fontWeight = if (isSpeaking) FontWeight.Bold else FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
         Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) {

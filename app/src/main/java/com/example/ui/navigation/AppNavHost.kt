@@ -26,12 +26,13 @@ object Routes {
     const val HOME = "home"
     const val READING = "reading/{textId}"
     const val DICTATION = "dictation/{textId}/{mode}/{method}"
-    const val PARENT = "parent"
+    const val PARENT = "parent?aiSetup={aiSetup}"
     const val LAB = "lab"
 
     fun reading(textId: String) = "reading/$textId"
     fun dictation(textId: String, mode: DictationMode, method: DictationInputMethod) =
         "dictation/$textId/${mode.name}/${method.name}"
+    fun parent(aiSetup: Boolean = false) = "parent?aiSetup=$aiSetup"
 }
 
 @Composable
@@ -59,8 +60,8 @@ fun AppNavHost(container: AppContainer) {
                 onOpenDictation = { textId, mode, method ->
                     navController.navigate(Routes.dictation(textId, mode, method))
                 },
-                onOpenParent = {
-                    navController.navigate(Routes.PARENT)
+                onOpenParent = { openAiSetup ->
+                    navController.navigate(Routes.parent(openAiSetup))
                 }
             )
         }
@@ -79,6 +80,7 @@ fun AppNavHost(container: AppContainer) {
                     bundledContent = container.bundledContent,
                     ttsEngine = container.ttsEngine,
                     audioPlayer = container.audioPlayer,
+                    wordSpeaker = container.wordSpeaker,
                     readingCoordinator = container.readingCoordinator,
                     aiProvider = container.aiProvider
                 )
@@ -115,6 +117,7 @@ fun AppNavHost(container: AppContainer) {
                     bundledContent = container.bundledContent,
                     ttsEngine = container.ttsEngine,
                     audioPlayer = container.audioPlayer,
+                    wordSpeaker = container.wordSpeaker,
                     aiProvider = container.aiProvider
                 )
             )
@@ -124,7 +127,16 @@ fun AppNavHost(container: AppContainer) {
             )
         }
 
-        composable(Routes.PARENT) {
+        composable(
+            route = Routes.PARENT,
+            arguments = listOf(
+                navArgument("aiSetup") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                }
+            )
+        ) { backStackEntry ->
+            val openAiSetup = backStackEntry.arguments?.getBoolean("aiSetup") ?: false
             val vm: ParentViewModel = viewModel(
                 factory = ParentViewModel.Factory(
                     repository = container.repository,
@@ -134,6 +146,7 @@ fun AppNavHost(container: AppContainer) {
             )
             ParentAreaScreen(
                 viewModel = vm,
+                openAiSetup = openAiSetup,
                 onBack = { navController.popBackStack() },
                 onOpenLab = { navController.navigate(Routes.LAB) }
             )

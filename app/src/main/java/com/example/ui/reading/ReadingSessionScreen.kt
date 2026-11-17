@@ -6,7 +6,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Mic
@@ -44,6 +44,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -59,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -70,11 +72,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.domain.model.MasteryConfig
+import com.example.domain.model.WordResult
 import com.example.domain.model.WordStatus
+import com.example.domain.reading.ArabicTextUtils
 import com.example.ui.components.BarDatum
 import com.example.ui.components.PermissionRationaleCard
 import com.example.ui.components.SimpleBarChart
 import com.example.ui.components.StoryIllustrationCard
+import com.example.ui.components.TtsArabicNoticeCard
 import com.example.ui.components.UnreviewedBadge
 import com.example.ui.components.formatPercentAr
 import com.example.ui.theme.CalmAmber
@@ -93,6 +98,11 @@ import com.example.ui.theme.WarmOffWhite
 import com.example.ui.theme.WarmSurface
 import com.example.ui.theme.WarmSurfaceVariant
 import kotlin.math.roundToInt
+
+private fun isWordCurrentlySpeaking(rawWord: String, speakingWord: String?): Boolean {
+    if (speakingWord.isNullOrBlank()) return false
+    return ArabicTextUtils.cleanWordForSpeech(rawWord) == speakingWord
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -188,9 +198,16 @@ fun ReadingSessionScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
+                    if (state.showTtsArabicNotice) {
+                        TtsArabicNoticeCard(
+                            onDismiss = { viewModel.dismissTtsArabicNotice() }
+                        )
+                    }
+
                     when (state.currentStep) {
                         ReadingStep.LISTEN -> ListenStepContent(
                             state = state,
+                            onTapWord = { viewModel.speakWord(it) },
                             onPlay = { viewModel.playModelStory() },
                             onStop = { viewModel.stopPlayback() },
                             onToggleSlow = { viewModel.toggleSlowMode() },
@@ -205,6 +222,8 @@ fun ReadingSessionScreen(
                             onSelectSentence = { viewModel.selectSentenceToRead(it) },
                             onStartListening = { viewModel.startSentenceRecording() },
                             onFinishListening = { viewModel.finishSentenceRecording() },
+                            onOverrideWord = { sId, pos -> viewModel.overrideWordAsCorrect(sId, pos) },
+                            onNextSentenceOrCorrect = { viewModel.advanceFromCurrentReadSentence() },
                             onGoToCorrect = { viewModel.selectStep(ReadingStep.CORRECT) }
                         )
                         ReadingStep.CORRECT -> CorrectStepContent(
@@ -221,6 +240,7 @@ fun ReadingSessionScreen(
                             state = state,
                             hasMicPermission = hasMicPermission,
                             onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                            onTapWord = { viewModel.speakWord(it) },
                             onStartReRead = { viewModel.startFullReReading() },
                             onFinishReRead = { viewModel.finishFullReReading() },
                             onNext = { viewModel.selectStep(ReadingStep.COMPREHEND) }
@@ -301,10 +321,246 @@ private fun ReadingStepper(
     }
 }
 
+@Composable
+private fun MicCaptureControls(
+    isListening: Boolean,
+    isMicReady: Boolean,
+    micRmsLevel: Float,
+    isTranscribing: Boolean,
+    idleLabel: String,
+    idleIcon: ImageVector = Icons.Filled.Mic,
+    onStart: () -> Unit,
+    onFinish: () -> Unit,
+    buttonTestTag: String? = null
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (isListening && isMicReady) {
+            Surface(
+                color = CalmGreenContainer,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, CalmGreen.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("mic_ready_indicator")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(CalmGreen)
+                        )
+                        Text(
+                            text = "تحدّث الآن",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = CalmGreen
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { micRmsLevel.coerceIn(0.06f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .testTag("mic_level_bar"),
+                        color = CalmGreen,
+                        trackColor = WarmSurface
+                    )
+                }
+            }
+        }
+
+        val preparing = isListening && !isMicReady
+        val btnModifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .let { mod -> if (buttonTestTag != null) mod.testTag(buttonTestTag) else mod }
+
+        Button(
+            onClick = {
+                if (isListening) onFinish() else onStart()
+            },
+            enabled = !isTranscribing && !preparing,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (isListening && isMicReady) CorrectionRed else LearnerBlue
+            ),
+            modifier = btnModifier
+        ) {
+            when {
+                isTranscribing -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = WarmSurface,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("جاري تحليل القراءة...")
+                }
+                preparing -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = MutedNavy,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("جارٍ التجهيز…")
+                }
+                isListening -> {
+                    Icon(imageVector = Icons.Filled.Stop, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("انتهيت")
+                }
+                else -> {
+                    Icon(imageVector = idleIcon, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(idleLabel)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SentenceAiFeedbackCard(
+    record: SentenceAttemptRecord,
+    onOverrideWord: (String, Int) -> Unit,
+    onHearWord: (String) -> Unit
+) {
+    val feedback = record.aiFeedback
+    if (!record.isLoadingAiFeedback && (feedback == null || feedback.noteAr.isBlank())) {
+        return
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("sentence_ai_feedback_card_${record.sentenceId}"),
+        colors = CardDefaults.cardColors(containerColor = LearnerBlueContainer.copy(alpha = 0.55f)),
+        border = BorderStroke(1.dp, LearnerBlue.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = LearnerBlue,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "ملاحظة المعلّم الذكي",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = LearnerBlue
+                    )
+                }
+                Surface(
+                    color = WarmSurface,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, LearnerBlue.copy(alpha = 0.3f))
+                ) {
+                    Text(
+                        text = "اقتراح استرشادي",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MutedNavy,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            if (record.isLoadingAiFeedback) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = "جارٍ إعداد ملاحظة المعلّم الذكي…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MutedNavy
+                    )
+                }
+            } else if (feedback != null) {
+                Text(
+                    text = feedback.noteAr,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = DeepNavy
+                )
+                val suggestedWords = record.words.filter {
+                    it.status != WordStatus.CORRECT && it.position in feedback.likelyCorrectWordPositions
+                }
+                if (suggestedWords.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        suggestedWords.forEach { w ->
+                            Surface(
+                                color = WarmSurface,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, WarmBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = w.expectedWord,
+                                            fontFamily = StoryArabicFontFamily,
+                                            fontSize = 20.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = DeepNavy,
+                                            modifier = Modifier.clickable { onHearWord(w.expectedWord) }
+                                        )
+                                        Text(
+                                            text = "يرجّح المعلّم الذكي أنك نطقتها صحيحة",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MutedNavy
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { onOverrideWord(record.sentenceId, w.position) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = LearnerBlue)
+                                    ) {
+                                        Text("قرأتُها صحيحة")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ListenStepContent(
     state: ReadingUiState,
+    onTapWord: (String) -> Unit,
     onPlay: () -> Unit,
     onStop: () -> Unit,
     onToggleSlow: () -> Unit,
@@ -319,26 +575,6 @@ private fun ListenStepContent(
         cachedImageFile = state.illustrationFile,
         bundledCoverUri = state.bundledCoverUri
     )
-    if (!state.illustrationError.isNullOrBlank()) {
-        Text(
-            text = state.illustrationError,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MutedNavy
-        )
-    }
-    if (!state.ttsNotice.isNullOrBlank()) {
-        Surface(
-            color = CalmAmberContainer,
-            shape = RoundedCornerShape(10.dp)
-        ) {
-            Text(
-                text = state.ttsNotice,
-                style = MaterialTheme.typography.bodyMedium,
-                color = DeepNavy,
-                modifier = Modifier.padding(12.dp)
-            )
-        }
-    }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -349,6 +585,11 @@ private fun ListenStepContent(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            Text(
+                text = "استمع للقصة، أو اضغط على أي كلمة لسماع نطقها:",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MutedNavy
+            )
             story.sentences.forEachIndexed { sIdx, sentence ->
                 val activeSentence = state.isPlayingModel && state.listenSentenceIdx == sIdx
                 val words = remember(sentence.text) { sentence.text.split(Regex("\\s+")).filter { it.isNotBlank() } }
@@ -365,19 +606,24 @@ private fun ListenStepContent(
                         .padding(6.dp)
                 ) {
                     words.forEachIndexed { wIdx, word ->
-                        val activeWord = activeSentence && state.listenWordIdx == wIdx
-                        Text(
-                            text = word,
-                            fontFamily = StoryArabicFontFamily,
-                            fontSize = textSizeSp.sp,
-                            lineHeight = (textSizeSp * 1.9f).sp,
-                            color = if (activeWord) LearnerBlue else DeepNavy,
-                            fontWeight = if (activeWord) FontWeight.Bold else FontWeight.Normal,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (activeWord) LearnerBlueContainer else WarmSurface)
-                                .padding(horizontal = 4.dp, vertical = 2.dp)
-                        )
+                        val activeWord = (activeSentence && state.listenWordIdx == wIdx) ||
+                            isWordCurrentlySpeaking(word, state.speakingWord)
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (activeWord) LearnerBlueContainer else WarmSurface,
+                            border = if (activeWord) BorderStroke(1.5.dp, LearnerBlue) else null,
+                            modifier = Modifier.clickable { onTapWord(word) }
+                        ) {
+                            Text(
+                                text = word,
+                                fontFamily = StoryArabicFontFamily,
+                                fontSize = textSizeSp.sp,
+                                lineHeight = (textSizeSp * 1.9f).sp,
+                                color = if (activeWord) LearnerBlue else DeepNavy,
+                                fontWeight = if (activeWord) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -436,11 +682,14 @@ private fun ReadStepContent(
     onSelectSentence: (Int) -> Unit,
     onStartListening: () -> Unit,
     onFinishListening: () -> Unit,
+    onOverrideWord: (String, Int) -> Unit,
+    onNextSentenceOrCorrect: () -> Unit,
     onGoToCorrect: () -> Unit
 ) {
     val story = state.story ?: return
     val currentSentence = story.sentences.getOrNull(state.readSentenceIdx) ?: return
     val textSizeSp = state.settings.storyTextSizeSp
+    val currentAttempt = state.sentenceAttempts.firstOrNull { it.sentenceId == currentSentence.id }
 
     if (!hasMicPermission) {
         PermissionRationaleCard(
@@ -459,9 +708,10 @@ private fun ReadStepContent(
     }
 
     // Sentence selector chips
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         story.sentences.forEachIndexed { idx, s ->
             val attempted = state.sentenceAttempts.any { it.sentenceId == s.id }
@@ -497,10 +747,14 @@ private fun ReadStepContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 words.forEach { w ->
+                    val highlighted = isWordCurrentlySpeaking(w, state.speakingWord)
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = WarmOffWhite,
-                        border = BorderStroke(1.dp, WarmBorder),
+                        color = if (highlighted) LearnerBlueContainer else WarmOffWhite,
+                        border = BorderStroke(
+                            if (highlighted) 2.dp else 1.dp,
+                            if (highlighted) LearnerBlue else WarmBorder
+                        ),
                         modifier = Modifier.clickable { onTapWord(w) }
                     ) {
                         Text(
@@ -508,7 +762,8 @@ private fun ReadStepContent(
                             fontFamily = StoryArabicFontFamily,
                             fontSize = textSizeSp.sp,
                             lineHeight = (textSizeSp * 1.85f).sp,
-                            color = DeepNavy,
+                            color = if (highlighted) LearnerBlue else DeepNavy,
+                            fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Normal,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
@@ -534,58 +789,168 @@ private fun ReadStepContent(
 
     if (!state.listenError.isNullOrBlank()) {
         Surface(
-            color = CorrectionRedContainer,
+            color = CalmAmberContainer,
             shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
+            border = BorderStroke(1.dp, CalmAmber.copy(alpha = 0.5f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("read_listen_error_banner")
         ) {
             Text(
                 text = state.listenError,
-                style = MaterialTheme.typography.bodyMedium,
-                color = CorrectionRed,
-                modifier = Modifier.padding(12.dp)
+                style = MaterialTheme.typography.titleMedium,
+                color = DeepNavy,
+                modifier = Modifier.padding(14.dp)
             )
         }
     }
 
     if (hasMicPermission) {
-        Button(
-            onClick = {
-                if (state.isListening) onFinishListening() else onStartListening()
+        MicCaptureControls(
+            isListening = state.isListening,
+            isMicReady = state.isMicReady,
+            micRmsLevel = state.micRmsLevel,
+            isTranscribing = state.isTranscribing,
+            idleLabel = if (currentAttempt != null) {
+                "أعِد قراءة هذه الجملة"
+            } else {
+                "ابدأ القراءة (لن ينقطع عند التوقف)"
             },
-            enabled = !state.isTranscribing,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (state.isListening) CorrectionRed else LearnerBlue
-            ),
+            onStart = onStartListening,
+            onFinish = onFinishListening,
+            buttonTestTag = "read_mic_toggle_button"
+        )
+    }
+
+    if (currentAttempt != null && !state.isListening && !state.isTranscribing) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = WarmSurface),
+            border = BorderStroke(1.dp, WarmBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "نتيجة هذه الجملة (اضغط على أي كلمة لسماع نطقها):",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MutedNavy
+                )
+                SentenceResultWordsFlow(
+                    words = currentAttempt.words,
+                    speakingWord = state.speakingWord,
+                    textSizeSp = textSizeSp,
+                    onHearWord = onTapWord
+                )
+                val nonCorrect = currentAttempt.words.filter { it.status != WordStatus.CORRECT }
+                nonCorrect.forEach { w ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (w.status == WordStatus.SKIPPED) {
+                                "${w.expectedWord}: ناقصة"
+                            } else {
+                                "${w.expectedWord}: سُمع «${w.heardWord ?: "—"}»"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CorrectionRed,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(onClick = { onOverrideWord(currentAttempt.sentenceId, w.position) }) {
+                            Text("قرأتُها صحيحة")
+                        }
+                    }
+                }
+            }
+        }
+
+        SentenceAiFeedbackCard(
+            record = currentAttempt,
+            onOverrideWord = onOverrideWord,
+            onHearWord = onTapWord
+        )
+
+        val isLastSentence = state.readSentenceIdx + 1 >= story.sentences.size
+        Button(
+            onClick = onNextSentenceOrCorrect,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
-                .testTag("read_mic_toggle_button")
+                .testTag("read_next_sentence_button")
         ) {
-            if (state.isTranscribing) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    color = WarmSurface,
-                    strokeWidth = 2.dp
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("جاري تحليل القراءة...")
-            } else {
-                Icon(
-                    imageVector = if (state.isListening) Icons.Filled.Stop else Icons.Filled.Mic,
-                    contentDescription = null
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(if (state.isListening) "انتهيت" else "ابدأ القراءة (لن ينقطع عند التوقف)")
-            }
+            Text(
+                if (isLastSentence) {
+                    "الانتقال إلى «صحِّح»"
+                } else {
+                    "الجملة التالية (${state.readSentenceIdx + 2} من ${story.sentences.size})"
+                }
+            )
         }
     }
 
-    if (state.sentenceAttempts.isNotEmpty()) {
+    if (state.sentenceAttempts.isNotEmpty() && currentAttempt == null) {
         OutlinedButton(
             onClick = onGoToCorrect,
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("عرض التصحيح (${state.sentenceAttempts.size} جمل)")
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SentenceResultWordsFlow(
+    words: List<WordResult>,
+    speakingWord: String?,
+    textSizeSp: Float,
+    onHearWord: (String) -> Unit
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        words.forEach { word ->
+            val isSpeaking = isWordCurrentlySpeaking(word.expectedWord, speakingWord)
+            val bg = when {
+                isSpeaking -> LearnerBlueContainer
+                word.status == WordStatus.CORRECT -> CalmGreenContainer
+                word.status == WordStatus.WRONG -> CorrectionRedContainer
+                else -> CalmAmberContainer
+            }
+            val fg = when {
+                isSpeaking -> LearnerBlue
+                word.status == WordStatus.CORRECT -> CalmGreen
+                word.status == WordStatus.WRONG -> CorrectionRed
+                else -> CalmAmber
+            }
+            val border = when {
+                isSpeaking -> BorderStroke(2.dp, LearnerBlue)
+                word.status == WordStatus.SKIPPED -> BorderStroke(1.dp, CalmAmber)
+                else -> null
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = bg,
+                border = border,
+                modifier = Modifier.clickable { onHearWord(word.expectedWord) }
+            ) {
+                Text(
+                    text = word.expectedWord,
+                    fontFamily = StoryArabicFontFamily,
+                    fontSize = textSizeSp.sp,
+                    lineHeight = (textSizeSp * 1.85f).sp,
+                    color = fg,
+                    fontWeight = if (isSpeaking) FontWeight.Bold else FontWeight.Normal,
+                    textDecoration = if (word.status == WordStatus.WRONG && !isSpeaking) {
+                        TextDecoration.Underline
+                    } else TextDecoration.None,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
         }
     }
 }
@@ -635,59 +1000,37 @@ private fun CorrectStepContent(
         Text("ناقصة (متخطّاة)", style = MaterialTheme.typography.labelLarge, color = CalmAmber)
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = WarmSurface),
-        border = BorderStroke(1.dp, WarmBorder)
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+    state.sentenceAttempts.forEach { rec ->
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = WarmSurface),
+            border = BorderStroke(1.dp, WarmBorder)
         ) {
-            state.sentenceAttempts.forEach { rec ->
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    rec.words.forEach { word ->
-                        val bg = when (word.status) {
-                            WordStatus.CORRECT -> CalmGreenContainer
-                            WordStatus.WRONG -> CorrectionRedContainer
-                            WordStatus.SKIPPED -> CalmAmberContainer
-                        }
-                        val fg = when (word.status) {
-                            WordStatus.CORRECT -> CalmGreen
-                            WordStatus.WRONG -> CorrectionRed
-                            WordStatus.SKIPPED -> CalmAmber
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = bg,
-                            border = if (word.status == WordStatus.SKIPPED) {
-                                BorderStroke(1.dp, CalmAmber)
-                            } else null,
-                            modifier = Modifier.clickable { onHearWord(word.expectedWord) }
-                        ) {
-                            Text(
-                                text = word.expectedWord,
-                                fontFamily = StoryArabicFontFamily,
-                                fontSize = textSizeSp.sp,
-                                lineHeight = (textSizeSp * 1.85f).sp,
-                                color = fg,
-                                textDecoration = if (word.status == WordStatus.WRONG) {
-                                    TextDecoration.Underline
-                                } else TextDecoration.None,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SentenceResultWordsFlow(
+                    words = rec.words,
+                    speakingWord = state.speakingWord,
+                    textSizeSp = textSizeSp,
+                    onHearWord = onHearWord
+                )
             }
         }
+
+        SentenceAiFeedbackCard(
+            record = rec,
+            onOverrideWord = onOverrideWord,
+            onHearWord = onHearWord
+        )
     }
 
     val wrongList = state.sentenceAttempts.flatMap { rec ->
-        rec.words.filter { it.status != WordStatus.CORRECT }.map { rec.sentenceId to it }
+        val aiSuggested = rec.aiFeedback?.likelyCorrectWordPositions.orEmpty()
+        rec.words.filter { it.status != WordStatus.CORRECT }.map { word ->
+            Triple(rec.sentenceId, word, word.position in aiSuggested)
+        }
     }
 
     if (wrongList.isEmpty()) {
@@ -717,21 +1060,15 @@ private fun CorrectStepContent(
         )
 
         if (hasMicPermission) {
-            Button(
-                onClick = { if (state.isRetryingWrongWords) onFinishRetryWrong() else onStartRetryWrong() },
-                enabled = !state.isTranscribing,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (state.isRetryingWrongWords) CorrectionRed else LearnerBlue
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    imageVector = if (state.isRetryingWrongWords) Icons.Filled.Stop else Icons.Filled.Mic,
-                    contentDescription = null
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(if (state.isRetryingWrongWords) "انتهيت من إعادة الكلمات" else "أعد قراءة الكلمات المتبقية فقط")
-            }
+            MicCaptureControls(
+                isListening = state.isRetryingWrongWords,
+                isMicReady = state.isMicReady,
+                micRmsLevel = state.micRmsLevel,
+                isTranscribing = state.isTranscribing,
+                idleLabel = "أعد قراءة الكلمات المتبقية فقط",
+                onStart = onStartRetryWrong,
+                onFinish = onFinishRetryWrong
+            )
         } else {
             OutlinedButton(onClick = onRequestMic, modifier = Modifier.fillMaxWidth()) {
                 Text("منح إذن الميكروفون لإعادة القراءة")
@@ -739,18 +1076,31 @@ private fun CorrectStepContent(
         }
 
         if (!state.retryMessage.isNullOrBlank()) {
-            Text(
-                text = state.retryMessage,
-                style = MaterialTheme.typography.bodyMedium,
-                color = LearnerBlue
-            )
+            Surface(
+                color = CalmAmberContainer,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = state.retryMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = DeepNavy,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
         }
 
-        wrongList.forEach { (sentenceId, word) ->
+        wrongList.forEach { (sentenceId, word, suggestedByAi) ->
+            val speakingThis = isWordCurrentlySpeaking(word.expectedWord, state.speakingWord)
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = WarmSurface),
-                border = BorderStroke(1.dp, WarmBorder)
+                colors = CardDefaults.cardColors(
+                    containerColor = if (speakingThis) LearnerBlueContainer else WarmSurface
+                ),
+                border = BorderStroke(
+                    if (speakingThis) 2.dp else 1.dp,
+                    if (speakingThis) LearnerBlue else WarmBorder
+                )
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -761,12 +1111,16 @@ private fun CorrectStepContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onHearWord(word.expectedWord) }
+                        ) {
                             Text(
                                 text = word.expectedWord,
                                 fontFamily = StoryArabicFontFamily,
                                 fontSize = 24.sp,
-                                color = DeepNavy,
+                                color = if (speakingThis) LearnerBlue else DeepNavy,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
@@ -778,6 +1132,13 @@ private fun CorrectStepContent(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = CorrectionRed
                             )
+                            if (suggestedByAi) {
+                                Text(
+                                    text = "اقتراح المعلّم الذكي: ربما قرأتها صحيحة",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = LearnerBlue
+                                )
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { onHearWord(word.expectedWord) }) {
@@ -805,17 +1166,22 @@ private fun CorrectStepContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReReadStepContent(
     state: ReadingUiState,
     hasMicPermission: Boolean,
     onRequestMic: () -> Unit,
+    onTapWord: (String) -> Unit,
     onStartReRead: () -> Unit,
     onFinishReRead: () -> Unit,
     onNext: () -> Unit
 ) {
     val story = state.story ?: return
     val textSizeSp = state.settings.storyTextSizeSp
+    val fullWords = remember(story.fullText) {
+        story.fullText.split(Regex("\\s+")).filter { it.isNotBlank() }
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -827,16 +1193,64 @@ private fun ReReadStepContent(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "اقرأ النص كاملًا (حتى ${MasteryConfig.MAX_RE_READINGS} قراءات) لتشاهد تحسّنك:",
+                text = "اقرأ النص كاملًا (حتى ${MasteryConfig.MAX_RE_READINGS} قراءات) لتشاهد تحسّنك — اضغط على أي كلمة لسماع نطقها:",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MutedNavy
             )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                fullWords.forEach { w ->
+                    val highlighted = isWordCurrentlySpeaking(w, state.speakingWord)
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (highlighted) LearnerBlueContainer else WarmSurface,
+                        border = if (highlighted) BorderStroke(1.5.dp, LearnerBlue) else null,
+                        modifier = Modifier.clickable { onTapWord(w) }
+                    ) {
+                        Text(
+                            text = w,
+                            fontFamily = StoryArabicFontFamily,
+                            fontSize = textSizeSp.sp,
+                            lineHeight = (textSizeSp * 1.9f).sp,
+                            color = if (highlighted) LearnerBlue else DeepNavy,
+                            fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (state.livePartialText.isNotBlank()) {
+        Surface(
+            color = LearnerBlueContainer,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Text(
-                text = story.fullText,
-                fontFamily = StoryArabicFontFamily,
-                fontSize = textSizeSp.sp,
-                lineHeight = (textSizeSp * 1.9f).sp,
-                color = DeepNavy
+                text = "ما سُمع حتى الآن: ${state.livePartialText}",
+                style = MaterialTheme.typography.bodyLarge,
+                color = DeepNavy,
+                modifier = Modifier.padding(12.dp)
+            )
+        }
+    }
+
+    if (!state.listenError.isNullOrBlank()) {
+        Surface(
+            color = CalmAmberContainer,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, CalmAmber.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = state.listenError,
+                style = MaterialTheme.typography.titleMedium,
+                color = DeepNavy,
+                modifier = Modifier.padding(14.dp)
             )
         }
     }
@@ -885,25 +1299,16 @@ private fun ReReadStepContent(
 
     if (state.reReadCount < MasteryConfig.MAX_RE_READINGS) {
         if (hasMicPermission) {
-            Button(
-                onClick = { if (state.isListening) onFinishReRead() else onStartReRead() },
-                enabled = !state.isTranscribing,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (state.isListening) CorrectionRed else LearnerBlue
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-            ) {
-                Icon(
-                    imageVector = if (state.isListening) Icons.Filled.Stop else Icons.Filled.Refresh,
-                    contentDescription = null
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    if (state.isListening) "انتهيت" else "ابدأ القراءة رقم ${state.reReadCount + 1}"
-                )
-            }
+            MicCaptureControls(
+                isListening = state.isListening,
+                isMicReady = state.isMicReady,
+                micRmsLevel = state.micRmsLevel,
+                isTranscribing = state.isTranscribing,
+                idleLabel = "ابدأ القراءة رقم ${state.reReadCount + 1}",
+                idleIcon = Icons.Filled.Refresh,
+                onStart = onStartReRead,
+                onFinish = onFinishReRead
+            )
         } else {
             PermissionRationaleCard(
                 title = "إذن الميكروفون لإعادة القراءة",
@@ -1007,7 +1412,9 @@ private fun ComprehendStepContent(
         }
     }
 
-    if (state.settings.aiEnabled && state.settings.hasApiKey) {
+    if (state.settings.aiEnabled && state.settings.hasApiKey &&
+        (state.isLoadingCoach || !state.coachFeedback.isNullOrBlank())
+    ) {
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = LearnerBlueContainer.copy(alpha = 0.55f)),
@@ -1030,9 +1437,9 @@ private fun ComprehendStepContent(
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Text("جاري إعداد التوصية...", style = MaterialTheme.typography.bodyMedium)
                     }
-                } else {
+                } else if (!state.coachFeedback.isNullOrBlank()) {
                     Text(
-                        text = state.coachFeedback ?: "قراءة جيّدة! استمر في الممارسة اليومية.",
+                        text = state.coachFeedback,
                         style = MaterialTheme.typography.bodyLarge,
                         color = DeepNavy
                     )

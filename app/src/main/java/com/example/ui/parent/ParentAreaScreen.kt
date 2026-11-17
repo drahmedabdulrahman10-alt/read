@@ -21,6 +21,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -58,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -73,6 +76,7 @@ import com.example.ui.components.SimpleBarChart
 import com.example.ui.theme.CalmAmber
 import com.example.ui.theme.CalmAmberContainer
 import com.example.ui.theme.CalmGreen
+import com.example.ui.theme.CalmGreenContainer
 import com.example.ui.theme.CorrectionRed
 import com.example.ui.theme.CorrectionRedContainer
 import com.example.ui.theme.DeepNavy
@@ -94,11 +98,14 @@ private enum class ParentTab(val labelAr: String) {
 @Composable
 fun ParentAreaScreen(
     viewModel: ParentViewModel,
+    openAiSetup: Boolean = false,
     onBack: () -> Unit,
     onOpenLab: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var selectedTab by remember { mutableStateOf(ParentTab.OVERVIEW) }
+    var selectedTab by remember(openAiSetup) {
+        mutableStateOf(if (openAiSetup) ParentTab.SETTINGS else ParentTab.OVERVIEW)
+    }
 
     Scaffold(
         containerColor = WarmOffWhite,
@@ -205,12 +212,17 @@ fun ParentAreaScreen(
                         if (selectedTab == ParentTab.OVERVIEW) {
                             ParentOverviewContent(
                                 state = state,
+                                onRequestSmartSummary = { viewModel.requestSmartSummary() },
                                 onRemoveWord = { viewModel.removeWordFromBank(it) }
                             )
                         } else {
                             ParentSettingsContent(
                                 state = state,
+                                highlightAiOnboarding = openAiSetup,
                                 onToggleAi = { viewModel.setAiEnabled(it) },
+                                onActivateAiOnboarding = { key, cfg ->
+                                    viewModel.activateAiOnboarding(key, cfg)
+                                },
                                 onSaveApiKey = { viewModel.saveApiKey(it) },
                                 onTestConnection = { viewModel.testConnection(it) },
                                 onSelectEngine = { viewModel.setEngineMode(it) },
@@ -312,6 +324,7 @@ private fun PinGateContent(
 @Composable
 private fun ParentOverviewContent(
     state: ParentUiState,
+    onRequestSmartSummary: () -> Unit,
     onRemoveWord: (String) -> Unit
 ) {
     Row(
@@ -333,6 +346,95 @@ private fun ParentOverviewContent(
             value = "${state.totalOverrides}",
             modifier = Modifier.weight(1f)
         )
+    }
+
+    if (state.settings.hasApiKey) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("parent_smart_summary_card"),
+            colors = CardDefaults.cardColors(containerColor = LearnerBlueContainer.copy(alpha = 0.55f)),
+            border = BorderStroke(1.dp, LearnerBlue.copy(alpha = 0.4f))
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "تقرير آخر 14 يومًا",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = DeepNavy
+                        )
+                        Text(
+                            text = "نقاط القوة، أبرز 3 أنماط متكررة، واقتراحان عمليّان للتدريب.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedNavy
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = onRequestSmartSummary,
+                        enabled = !state.isLoadingSmartSummary,
+                        modifier = Modifier.testTag("parent_smart_summary_button")
+                    ) {
+                        if (state.isLoadingSmartSummary) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = WarmSurface,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("جارٍ التحليل…")
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("ملخّص ذكي")
+                        }
+                    }
+                }
+
+                if (!state.smartSummaryError.isNullOrBlank()) {
+                    Surface(
+                        color = CalmAmberContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = state.smartSummaryError,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = DeepNavy,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                if (!state.smartSummaryText.isNullOrBlank()) {
+                    Surface(
+                        color = WarmSurface,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, WarmBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = state.smartSummaryText,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = DeepNavy,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 
     SimpleBarChart(
@@ -516,10 +618,13 @@ private fun StatSummaryCard(
     }
 }
 
+@Suppress("DEPRECATION")
 @Composable
 private fun ParentSettingsContent(
     state: ParentUiState,
+    highlightAiOnboarding: Boolean,
     onToggleAi: (Boolean) -> Unit,
+    onActivateAiOnboarding: (String, GeminiModelsConfig) -> Unit,
     onSaveApiKey: (String) -> Unit,
     onTestConnection: (GeminiModelsConfig) -> Unit,
     onSelectEngine: (SpeechEngineMode) -> Unit,
@@ -528,6 +633,7 @@ private fun ParentSettingsContent(
     onResetProgress: () -> Unit,
     onOpenLab: () -> Unit
 ) {
+    val clipboardManager = LocalClipboardManager.current
     var apiKeyInput by remember { mutableStateOf("") }
     var showModelsSection by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
@@ -549,11 +655,16 @@ private fun ParentSettingsContent(
         ttsVoice = ttsVoice
     )
 
-    // AI Toggle & Key
+    // AI Onboarding & Key
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ai_onboarding_card"),
         colors = CardDefaults.cardColors(containerColor = WarmSurface),
-        border = BorderStroke(1.dp, WarmBorder)
+        border = BorderStroke(
+            if (highlightAiOnboarding) 2.dp else 1.dp,
+            if (highlightAiOnboarding) LearnerBlue else WarmBorder
+        )
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -565,9 +676,18 @@ private fun ParentSettingsContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("ميزات الذكاء الاصطناعي (Gemini)", style = MaterialTheme.typography.titleMedium, color = DeepNavy)
                     Text(
-                        text = if (state.settings.hasApiKey) "مفتاح Gemini محفوظ ومشفّر محليًا" else "اختياري — التطبيق يعمل بالكامل بدونه",
+                        text = "تفعيل الذكاء الاصطناعي",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = DeepNavy,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (state.settings.hasApiKey && state.settings.aiEnabled) {
+                            "مفعّل — الاستماع مضبوط على وضع «${state.settings.engineMode.labelAr}»"
+                        } else {
+                            "الصق مفتاح Gemini API ثم اختبر الاتصال لتفعيل الذكاء الاصطناعي ووضع «الاثنان» تلقائيًا."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MutedNavy
                     )
@@ -575,56 +695,122 @@ private fun ParentSettingsContent(
                 Switch(
                     checked = state.settings.aiEnabled,
                     onCheckedChange = onToggleAi,
+                    enabled = state.settings.hasApiKey,
                     modifier = Modifier.testTag("settings_ai_switch")
                 )
             }
 
-            OutlinedTextField(
-                value = apiKeyInput,
-                onValueChange = { apiKeyInput = it },
-                label = { Text(if (state.settings.hasApiKey) "تحديث مفتاح Gemini API" else "أدخل مفتاح Gemini API") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
+            if (state.settings.hasApiKey && state.settings.aiEnabled) {
+                Surface(
+                    color = CalmGreenContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "✓ مفتاح Gemini محفوظ ومشفّر محليًا، وميزات الذكاء الاصطناعي نشطة.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CalmGreen,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = { apiKeyInput = it },
+                    label = {
+                        Text(
+                            if (state.settings.hasApiKey) {
+                                "تحديث مفتاح Gemini API"
+                            } else {
+                                "الصق مفتاح Gemini API هنا"
+                            }
+                        )
+                    },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_api_key_input")
+                )
+                OutlinedButton(
+                    onClick = {
+                        val clip = clipboardManager.getText()?.text?.trim().orEmpty()
+                        if (clip.isNotEmpty()) {
+                            apiKeyInput = clip
+                        }
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ContentPaste,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("لصق")
+                }
+            }
+
+            Button(
+                onClick = {
+                    val keyToUse = apiKeyInput
+                    apiKeyInput = ""
+                    onActivateAiOnboarding(keyToUse, currentEditedConfig)
+                },
+                enabled = !state.isTestingConnection && (apiKeyInput.isNotBlank() || state.settings.hasApiKey),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("settings_api_key_input")
-            )
+                    .testTag("activate_ai_flow_button")
+            ) {
+                if (state.isTestingConnection) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = WarmSurface,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("جارٍ اختبار الاتصال والتفعيل…")
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("تفعيل الذكاء الاصطناعي واختبار الاتصال")
+                }
+            }
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
+                OutlinedButton(
                     onClick = {
                         onSaveApiKey(apiKeyInput)
                         apiKeyInput = ""
                     },
                     enabled = apiKeyInput.isNotBlank()
                 ) {
-                    Text("حفظ المفتاح مشفّرًا")
+                    Text("حفظ المفتاح فقط")
+                }
+                OutlinedButton(
+                    onClick = { onTestConnection(currentEditedConfig) },
+                    enabled = !state.isTestingConnection && state.settings.hasApiKey,
+                    modifier = Modifier.testTag("test_connection_button")
+                ) {
+                    Text("اختبار الاتصال")
                 }
                 if (state.settings.hasApiKey) {
-                    OutlinedButton(onClick = { onSaveApiKey("") }) {
-                        Text("حذف المفتاح")
+                    TextButton(onClick = { onSaveApiKey("") }) {
+                        Text("حذف المفتاح", color = CorrectionRed)
                     }
                 }
-            }
-
-            OutlinedButton(
-                onClick = { onTestConnection(currentEditedConfig) },
-                enabled = !state.isTestingConnection,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("test_connection_button")
-            ) {
-                if (state.isTestingConnection) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                Text("اختبار الاتصال")
             }
 
             if (state.connectionTestResults.isNotEmpty()) {

@@ -25,7 +25,11 @@ class WavRecorder(private val context: Context) {
     private var isRecording = false
 
     @SuppressLint("MissingPermission")
-    fun startRecording(filePrefix: String = "attempt"): File {
+    fun startRecording(
+        filePrefix: String = "attempt",
+        onReady: () -> Unit = {},
+        onRmsLevel: (Float) -> Unit = {}
+    ): File {
         stopInternal()
 
         val dir = File(context.filesDir, "recordings").apply { mkdirs() }
@@ -50,13 +54,20 @@ class WavRecorder(private val context: Context) {
         recorder.startRecording()
 
         recordingJob = CoroutineScope(Dispatchers.IO).launch {
+            var notifiedReady = false
             FileOutputStream(file).use { fos ->
                 fos.write(ByteArray(44))
                 val buffer = ByteArray(minBuffer)
                 while (isActive && isRecording) {
                     val read = recorder.read(buffer, 0, buffer.size)
                     if (read > 0) {
+                        if (!notifiedReady) {
+                            notifiedReady = true
+                            withContext(Dispatchers.Main) { onReady() }
+                        }
                         fos.write(buffer, 0, read)
+                        val level = computePcmRmsLevel(buffer, read)
+                        withContext(Dispatchers.Main) { onRmsLevel(level) }
                     }
                 }
                 fos.flush()
@@ -65,6 +76,23 @@ class WavRecorder(private val context: Context) {
         }
 
         return file
+    }
+
+    private fun computePcmRmsLevel(buffer: ByteArray, bytesRead: Int): Float {
+        val samples = bytesRead / 2
+        if (samples <= 0) return 0f
+        var sumSq = 0.0
+        var i = 0
+        while (i + 1 < bytesRead) {
+            val lo = buffer[i].toInt() and 0xFF
+            val hi = buffer[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            val norm = sample / 32768.0
+            sumSq += norm * norm
+            i += 2
+        }
+        val rms = kotlin.math.sqrt(sumSq / samples).toFloat()
+        return (rms * 4.5f).coerceIn(0f, 1f)
     }
 
     suspend fun stopRecording(): File? = withContext(Dispatchers.IO) {

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiProvider
+import com.example.data.ai.GeminiRequestBuilder
 import com.example.data.ai.ModelConnectionResult
 import com.example.data.local.AppRepository
 import com.example.data.local.DayPracticeUi
@@ -45,7 +46,10 @@ data class ParentUiState(
     val isApi33Plus: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
     val statusMessage: String? = null,
     val isTestingConnection: Boolean = false,
-    val connectionTestResults: List<ModelConnectionResult> = emptyList()
+    val connectionTestResults: List<ModelConnectionResult> = emptyList(),
+    val isLoadingSmartSummary: Boolean = false,
+    val smartSummaryText: String? = null,
+    val smartSummaryError: String? = null
 )
 
 class ParentViewModel(
@@ -58,6 +62,7 @@ class ParentViewModel(
     private val pinError = MutableStateFlow<String?>(null)
     private val statusMessage = MutableStateFlow<String?>(null)
     private val connectionTestState = MutableStateFlow(ConnectionTestBundle())
+    private val smartSummaryState = MutableStateFlow(SmartSummaryBundle())
 
     private val coreFlows = combine(
         isUnlocked,
@@ -83,10 +88,10 @@ class ParentViewModel(
         coreFlows,
         dataFlows,
         repository.observeProgressMap(),
-        connectionTestState
-    ) { core, data, progressMap, connTest ->
+        connectionTestState,
+        smartSummaryState
+    ) { core, data, progressMap, connTest, smartSummary ->
         val readingLevel = core.unlockedLevels.maxOrNull() ?: 1
-        // Dictation level: highest level where at least one mode was passed, or unlocked level
         val dictLevel = repository.allTexts
             .filter { text ->
                 val modes = progressMap[text.id]?.passedDictationModesCsv.orEmpty()
@@ -122,7 +127,10 @@ class ParentViewModel(
             totalOverrides = data.overrides,
             statusMessage = core.msg,
             isTestingConnection = connTest.isTesting,
-            connectionTestResults = connTest.results
+            connectionTestResults = connTest.results,
+            isLoadingSmartSummary = smartSummary.isLoading,
+            smartSummaryText = smartSummary.summaryText,
+            smartSummaryError = smartSummary.errorAr
         )
     }.stateIn(
         scope = viewModelScope,
@@ -175,7 +183,29 @@ class ParentViewModel(
             statusMessage.value = if (rawKey.isBlank()) {
                 "تم مسح مفتاح Gemini وإيقاف الذكاء الاصطناعي."
             } else {
-                "تم حفظ مفتاح Gemini مشفّرًا على الجهاز فقط."
+                "تم حفظ المفتاح مشفّرًا؛ اضغط «اختبار الاتصال» للتحقق وتفعيل وضع «الاثنان»."
+            }
+        }
+    }
+
+    fun activateAiOnboarding(
+        rawKeyInput: String,
+        config: GeminiModelsConfig = uiState.value.settings.modelsConfig
+    ) {
+        if (connectionTestState.value.isTesting) return
+        connectionTestState.value = ConnectionTestBundle(isTesting = true, results = emptyList())
+        viewModelScope.launch {
+            val trimmed = rawKeyInput.trim()
+            if (trimmed.isNotEmpty()) {
+                settingsDataStore.setApiKey(trimmed)
+            }
+            val results = runConnectionProbesSafely(config)
+            connectionTestState.value = ConnectionTestBundle(isTesting = false, results = results)
+            if (isConnectionSufficient(results, config)) {
+                settingsDataStore.activateAiAndBothMode()
+                statusMessage.value = "تم تفعيل الذكاء الاصطناعي وضبط الاستماع على وضع «الاثنان» تلقائيًا."
+            } else {
+                statusMessage.value = "تعذّر تفعيل الذكاء الاصطناعي؛ تحقّق من صحة المفتاح والاتصال بالإنترنت."
             }
         }
     }
@@ -184,20 +214,87 @@ class ParentViewModel(
         if (connectionTestState.value.isTesting) return
         connectionTestState.value = ConnectionTestBundle(isTesting = true, results = emptyList())
         viewModelScope.launch {
-            val results = try {
-                aiProvider.testModelsConnection(config)
+            val results = runConnectionProbesSafely(config)
+            connectionTestState.value = ConnectionTestBundle(isTesting = false, results = results)
+            if (isConnectionSufficient(results, config)) {
+                settingsDataStore.activateAiAndBothMode()
+                statusMessage.value = "نجح الاتصال! تم تفعيل الذكاء الاصطناعي وضبط الاستماع على وضع «الاثنان»."
+            }
+        }
+    }
+
+    private suspend fun runConnectionProbesSafely(config: GeminiModelsConfig): List<ModelConnectionResult> {
+        return try {
+            aiProvider.testModelsConnection(config)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            listOf(
+                ModelConnectionResult(
+                    modelId = "Gemini",
+                    isWorking = false,
+                    errorAr = "تعذّر إتمام اختبار الاتصال حاليًا."
+                )
+            )
+        }
+    }
+
+    private fun isConnectionSufficient(
+        results: List<ModelConnectionResult>,
+        config: GeminiModelsConfig
+    ): Boolean {
+        if (results.isEmpty()) return false
+        if (results.all { it.isWorking }) return true
+        val defaults = GeminiModelsConfig()
+        val primaryTextModel = GeminiRequestBuilder.cleanModelId(
+            config.transcriptionModel.trim().ifBlank { defaults.transcriptionModel }
+        )
+        return results.any { it.modelId == primaryTextModel && it.isWorking }
+    }
+
+    fun requestSmartSummary() {
+        if (smartSummaryState.value.isLoading) return
+        smartSummaryState.value = SmartSummaryBundle(
+            isLoading = true,
+            summaryText = smartSummaryState.value.summaryText,
+            errorAr = null
+        )
+        viewModelScope.launch {
+            try {
+                val report = repository.buildLast14DaysMistakesReport()
+                val modelId = uiState.value.settings.modelsConfig.coachModel
+                aiProvider.generateParentSmartSummary(report, modelId)
+                    .onSuccess { summary ->
+                        if (summary.isNotBlank()) {
+                            smartSummaryState.value = SmartSummaryBundle(
+                                isLoading = false,
+                                summaryText = summary,
+                                errorAr = null
+                            )
+                        } else {
+                            smartSummaryState.value = SmartSummaryBundle(
+                                isLoading = false,
+                                summaryText = null,
+                                errorAr = "لم يُرجع الملخّص الذكي نصًا واضحًا، حاول مجددًا."
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        smartSummaryState.value = SmartSummaryBundle(
+                            isLoading = false,
+                            summaryText = smartSummaryState.value.summaryText,
+                            errorAr = err.message ?: "تعذّر إعداد الملخّص الذكي حاليًا."
+                        )
+                    }
             } catch (e: CancellationException) {
                 throw e
-            } catch (t: Throwable) {
-                listOf(
-                    ModelConnectionResult(
-                        modelId = "Gemini",
-                        isWorking = false,
-                        errorAr = "تعذّر إتمام الاختبار: ${t.localizedMessage ?: "خطأ غير متوقع"}"
-                    )
+            } catch (_: Throwable) {
+                smartSummaryState.value = SmartSummaryBundle(
+                    isLoading = false,
+                    summaryText = smartSummaryState.value.summaryText,
+                    errorAr = "تعذّر إعداد الملخّص الذكي حاليًا."
                 )
             }
-            connectionTestState.value = ConnectionTestBundle(isTesting = false, results = results)
         }
     }
 
@@ -229,6 +326,7 @@ class ParentViewModel(
     fun resetProgress() {
         viewModelScope.launch {
             repository.resetAllProgress()
+            smartSummaryState.value = SmartSummaryBundle()
             statusMessage.value = "تمت إعادة ضبط جميع السجلات والتقدم."
         }
     }
@@ -256,6 +354,12 @@ class ParentViewModel(
     private data class ConnectionTestBundle(
         val isTesting: Boolean = false,
         val results: List<ModelConnectionResult> = emptyList()
+    )
+
+    private data class SmartSummaryBundle(
+        val isLoading: Boolean = false,
+        val summaryText: String? = null,
+        val errorAr: String? = null
     )
 
     class Factory(
