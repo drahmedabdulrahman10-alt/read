@@ -1,13 +1,16 @@
 package com.example.ui.dictation
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiProvider
 import com.example.data.ai.PaperMistakeSuggestion
+import com.example.data.content.BundledContent
 import com.example.data.local.AppRepository
 import com.example.data.local.prefs.AppSettings
 import com.example.data.local.prefs.SettingsDataStore
+import com.example.data.speech.AudioPlayer
 import com.example.data.speech.TtsEngine
 import com.example.domain.dictation.checkDictation
 import com.example.domain.model.DictationCategory
@@ -73,9 +76,12 @@ class DictationViewModel(
     private val textId: String,
     private val mode: DictationMode,
     private val inputMethod: DictationInputMethod,
+    private val appContext: Context,
     private val repository: AppRepository,
     private val settingsDataStore: SettingsDataStore,
+    private val bundledContent: BundledContent,
     private val ttsEngine: TtsEngine,
+    private val audioPlayer: AudioPlayer,
     private val aiProvider: AiProvider
 ) : ViewModel() {
 
@@ -86,9 +92,11 @@ class DictationViewModel(
 
     private val sessionStartedAt = System.currentTimeMillis()
     private var practiceLogged = false
+    private val hasExplicitDictationSentences: Boolean
 
     init {
         val story = repository.getTextById(textId)
+        hasExplicitDictationSentences = story?.dictationSentences?.isNotEmpty() == true
         val sentences = story?.dictationSentences.orEmpty().ifEmpty {
             story?.sentences?.map { DictationSentenceItem(it.text, story.reviewed) }.orEmpty()
         }
@@ -124,7 +132,9 @@ class DictationViewModel(
 
     fun toggleSlowMode() {
         if (mode == DictationMode.TEST) return
-        _uiState.update { it.copy(slowMode = !it.slowMode) }
+        val nextSlow = !_uiState.value.slowMode
+        _uiState.update { it.copy(slowMode = nextSlow) }
+        audioPlayer.setSpeed(if (nextSlow) BUNDLED_SLOW_SPEED else 1.0f)
     }
 
     fun speakCurrentSentence(isReplay: Boolean = false) {
@@ -150,8 +160,30 @@ class DictationViewModel(
         } else if (isReplay && state.mode == DictationMode.OBSERVED && !state.isObservedReady) {
             // Allow listening anytime in non-test modes
         }
-        val rate = if (state.slowMode && state.mode != DictationMode.TEST) 0.72f else 1.0f
-        ttsEngine.speakSentence(sentence, speechRate = rate)
+
+        ttsEngine.stop()
+        audioPlayer.stop()
+
+        val slowActive = state.slowMode && state.mode != DictationMode.TEST
+        val ttsRate = if (slowActive) 0.72f else 1.0f
+        val bundledPath = if (hasExplicitDictationSentences) {
+            bundledContent.dictationAudio(textId, state.currentIndex)
+        } else {
+            null
+        }
+        if (bundledPath != null) {
+            val speed = if (slowActive) BUNDLED_SLOW_SPEED else 1.0f
+            audioPlayer.playAsset(
+                context = appContext,
+                assetPath = bundledPath,
+                speed = speed,
+                onError = {
+                    ttsEngine.speakSentence(sentence, speechRate = ttsRate)
+                }
+            )
+        } else {
+            ttsEngine.speakSentence(sentence, speechRate = ttsRate)
+        }
     }
 
     fun markObservedReady() {
@@ -217,6 +249,8 @@ class DictationViewModel(
     }
 
     fun goToNextScreenSentence() {
+        ttsEngine.stop()
+        audioPlayer.stop()
         val state = _uiState.value
         val nextIdx = state.currentIndex + 1
         if (nextIdx >= state.sentences.size) {
@@ -407,15 +441,23 @@ class DictationViewModel(
     override fun onCleared() {
         super.onCleared()
         ttsEngine.stop()
+        audioPlayer.stop()
+    }
+
+    companion object {
+        const val BUNDLED_SLOW_SPEED = 0.75f
     }
 
     class Factory(
         private val textId: String,
         private val mode: DictationMode,
         private val inputMethod: DictationInputMethod,
+        private val context: Context,
         private val repository: AppRepository,
         private val settingsDataStore: SettingsDataStore,
+        private val bundledContent: BundledContent,
         private val ttsEngine: TtsEngine,
+        private val audioPlayer: AudioPlayer,
         private val aiProvider: AiProvider
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -424,9 +466,12 @@ class DictationViewModel(
                 textId = textId,
                 mode = mode,
                 inputMethod = inputMethod,
+                appContext = context.applicationContext,
                 repository = repository,
                 settingsDataStore = settingsDataStore,
+                bundledContent = bundledContent,
                 ttsEngine = ttsEngine,
+                audioPlayer = audioPlayer,
                 aiProvider = aiProvider
             ) as T
         }

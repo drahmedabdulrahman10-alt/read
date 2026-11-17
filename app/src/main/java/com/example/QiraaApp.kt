@@ -5,6 +5,7 @@ import androidx.room.Room
 import com.example.data.ai.AiProvider
 import com.example.data.ai.GeminiListener
 import com.example.data.ai.GeminiProvider
+import com.example.data.content.BundledContent
 import com.example.data.local.AppRepository
 import com.example.data.local.db.AppDatabase
 import com.example.data.local.prefs.SettingsDataStore
@@ -27,6 +28,7 @@ class AppContainer(application: Application) {
     ).build()
 
     val seedRepository: SeedRepository = SeedRepository(application, moshi)
+    val bundledContent: BundledContent = BundledContent(application, moshi)
     val settingsDataStore: SettingsDataStore = SettingsDataStore(application)
     val repository: AppRepository = AppRepository(application, database, seedRepository, moshi)
 

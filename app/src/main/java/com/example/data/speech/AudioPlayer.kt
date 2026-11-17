@@ -1,5 +1,6 @@
 package com.example.data.speech
 
+import android.content.Context
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.os.Build
@@ -27,11 +28,66 @@ class AudioPlayer {
             stop()
             return
         }
+        startMediaPlayer(
+            playingKey = file.name,
+            speed = speed,
+            onCompletion = onCompletion,
+            onError = onError
+        ) { player ->
+            player.setDataSource(file.absolutePath)
+        }
+    }
+
+    fun playAsset(
+        context: Context,
+        assetPath: String,
+        speed: Float = 1.0f,
+        onCompletion: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        startMediaPlayer(
+            playingKey = assetPath,
+            speed = speed,
+            onCompletion = onCompletion,
+            onError = onError
+        ) { player ->
+            setAssetDataSource(context, assetPath, player)
+        }
+    }
+
+    private fun setAssetDataSource(context: Context, assetPath: String, player: MediaPlayer) {
+        try {
+            context.assets.openFd(assetPath).use { afd ->
+                player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            }
+        } catch (_: Exception) {
+            // Compressed APK assets cannot be opened via AssetFileDescriptor; copy to cache once.
+            val cacheDir = File(context.cacheDir, "bundled_audio").apply { mkdirs() }
+            val cacheFile = File(cacheDir, assetPath.replace('/', '_'))
+            if (!cacheFile.exists() || cacheFile.length() == 0L) {
+                context.assets.open(assetPath).use { input ->
+                    cacheFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+            }
+            player.setDataSource(cacheFile.absolutePath)
+        }
+    }
+
+    private fun startMediaPlayer(
+        playingKey: String,
+        speed: Float,
+        onCompletion: () -> Unit,
+        onError: (String) -> Unit,
+        configureSource: (MediaPlayer) -> Unit
+    ) {
         stop()
+        var player: MediaPlayer? = null
         try {
             val safeSpeed = speed.coerceIn(0.5f, 2.0f)
-            val player = MediaPlayer().apply {
-                setDataSource(file.absolutePath)
+            player = MediaPlayer().apply {
+                configureSource(this)
                 setOnCompletionListener {
                     stop()
                     onCompletion()
@@ -50,8 +106,12 @@ class AudioPlayer {
                 }
             }
             mediaPlayer = player
-            _playingFileName.value = file.name
+            _playingFileName.value = playingKey
         } catch (_: Exception) {
+            try {
+                player?.release()
+            } catch (_: Exception) {
+            }
             stop()
             onError("تعذّر تشغيل الملف الصوتي.")
         }

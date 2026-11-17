@@ -47,7 +47,8 @@ fun AppNavHost(container: AppContainer) {
             val vm: HomeViewModel = viewModel(
                 factory = HomeViewModel.Factory(
                     repository = container.repository,
-                    settingsDataStore = container.settingsDataStore
+                    settingsDataStore = container.settingsDataStore,
+                    bundledContent = container.bundledContent
                 )
             )
             HomeScreen(
@@ -72,8 +73,10 @@ fun AppNavHost(container: AppContainer) {
             val vm: ReadingViewModel = viewModel(
                 factory = ReadingViewModel.Factory(
                     textId = textId,
+                    context = context,
                     repository = container.repository,
                     settingsDataStore = container.settingsDataStore,
+                    bundledContent = container.bundledContent,
                     ttsEngine = container.ttsEngine,
                     audioPlayer = container.audioPlayer,
                     readingCoordinator = container.readingCoordinator,
@@ -106,9 +109,12 @@ fun AppNavHost(container: AppContainer) {
                     textId = textId,
                     mode = mode,
                     inputMethod = method,
+                    context = context,
                     repository = container.repository,
                     settingsDataStore = container.settingsDataStore,
+                    bundledContent = container.bundledContent,
                     ttsEngine = container.ttsEngine,
+                    audioPlayer = container.audioPlayer,
                     aiProvider = container.aiProvider
                 )
             )

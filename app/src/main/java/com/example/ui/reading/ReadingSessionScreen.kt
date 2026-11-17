@@ -316,7 +316,8 @@ private fun ListenStepContent(
     StoryIllustrationCard(
         level = story.level,
         title = story.title,
-        cachedImageFile = state.illustrationFile
+        cachedImageFile = state.illustrationFile,
+        bundledCoverUri = state.bundledCoverUri
     )
     if (!state.illustrationError.isNullOrBlank()) {
         Text(

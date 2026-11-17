@@ -74,12 +74,18 @@ fun StoryIllustrationCard(
     level: Int,
     title: String,
     cachedImageFile: File?,
+    bundledCoverUri: String? = null,
     modifier: Modifier = Modifier
 ) {
     val gradientColors = when (level) {
         1 -> listOf(LearnerBlueContainer, WarmSurfaceVariant)
         2 -> listOf(Color(0xFFE6EEF8), Color(0xFFEDE7DB))
         else -> listOf(Color(0xFFF3E8D9), Color(0xFFE7EDF5))
+    }
+    val imageModel: Any? = when {
+        !bundledCoverUri.isNullOrBlank() -> bundledCoverUri
+        cachedImageFile != null && cachedImageFile.exists() -> cachedImageFile
+        else -> null
     }
 
     Box(
@@ -90,9 +96,9 @@ fun StoryIllustrationCard(
             .background(Brush.linearGradient(gradientColors)),
         contentAlignment = Alignment.Center
     ) {
-        if (cachedImageFile != null && cachedImageFile.exists()) {
+        if (imageModel != null) {
             AsyncImage(
-                model = cachedImageFile,
+                model = imageModel,
                 contentDescription = "صورة توضيحية لقصة $title",
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop

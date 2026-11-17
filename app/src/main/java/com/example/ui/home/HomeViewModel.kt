@@ -3,6 +3,7 @@ package com.example.ui.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.content.BundledContent
 import com.example.data.local.AppRepository
 import com.example.data.local.db.TextProgressEntity
 import com.example.data.local.prefs.SettingsDataStore
@@ -25,6 +26,7 @@ data class HomeUiState(
     val levels: List<Int> = listOf(1, 2, 3),
     val textsByLevel: Map<Int, List<StoryText>> = emptyMap(),
     val progressMap: Map<String, TextProgressEntity> = emptyMap(),
+    val bundledCoverUris: Map<String, String> = emptyMap(),
     val unlockedLevels: Set<Int> = setOf(1),
     val todayMinutes: Int = 0,
     val dailyGoalMinutes: Int = MasteryConfig.DAILY_GOAL_MINUTES,
@@ -38,8 +40,13 @@ data class HomeUiState(
 
 class HomeViewModel(
     private val repository: AppRepository,
-    private val settingsDataStore: SettingsDataStore
+    private val settingsDataStore: SettingsDataStore,
+    private val bundledContent: BundledContent
 ) : ViewModel() {
+
+    private val bundledCoversById: Map<String, String> = repository.allTexts
+        .mapNotNull { story -> bundledContent.coverUri(story.id)?.let { story.id to it } }
+        .toMap()
 
     private val selectedTabs = MutableStateFlow(
         mapOf(
@@ -61,6 +68,7 @@ class HomeViewModel(
             levels = listOf(1, 2, 3),
             textsByLevel = grouped,
             progressMap = progressMap,
+            bundledCoverUris = bundledCoversById,
             unlockedLevels = unlockedLevels,
             todayMinutes = todayMinutes,
             showOptionalAiCard = !settings.hasApiKey && !settings.aiHintDismissed,
@@ -70,7 +78,8 @@ class HomeViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = HomeUiState(
-            textsByLevel = repository.allTexts.groupBy { it.level }
+            textsByLevel = repository.allTexts.groupBy { it.level },
+            bundledCoverUris = bundledCoversById
         )
     )
 
@@ -99,11 +108,12 @@ class HomeViewModel(
 
     class Factory(
         private val repository: AppRepository,
-        private val settingsDataStore: SettingsDataStore
+        private val settingsDataStore: SettingsDataStore,
+        private val bundledContent: BundledContent
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return HomeViewModel(repository, settingsDataStore) as T
+            return HomeViewModel(repository, settingsDataStore, bundledContent) as T
         }
     }
 }

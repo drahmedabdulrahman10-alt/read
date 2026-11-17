@@ -54,11 +54,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.example.data.local.db.TextProgressEntity
 import com.example.domain.model.DictationInputMethod
 import com.example.domain.model.DictationMode
@@ -165,6 +167,7 @@ fun HomeScreen(
                             selectedTab = selectedTab,
                             texts = texts,
                             progressMap = state.progressMap,
+                            bundledCoverUris = state.bundledCoverUris,
                             illustrationsDir = File(context.filesDir, "illustrations"),
                             onSelectTab = { tab -> viewModel.selectTab(level, tab) },
                             onOpenReading = onOpenReading,
@@ -296,6 +299,7 @@ private fun LevelPathCard(
     selectedTab: LevelTab,
     texts: List<StoryText>,
     progressMap: Map<String, TextProgressEntity>,
+    bundledCoverUris: Map<String, String>,
     illustrationsDir: File,
     onSelectTab: (LevelTab) -> Unit,
     onOpenReading: (String) -> Unit,
@@ -416,11 +420,15 @@ private fun LevelPathCard(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         texts.forEach { text ->
                             val progress = progressMap[text.id]
-                            val hasCachedIllust = File(illustrationsDir, "${text.id}.png").exists()
+                            val cachedFile = File(illustrationsDir, "${text.id}.png")
+                            val hasCachedIllust = cachedFile.exists() && cachedFile.length() > 0L
+                            val coverModel: Any? = bundledCoverUris[text.id]
+                                ?: cachedFile.takeIf { hasCachedIllust }
                             ReadingTextItem(
                                 story = text,
                                 progress = progress,
                                 hasCachedIllustration = hasCachedIllust,
+                                coverModel = coverModel,
                                 onClick = { onOpenReading(text.id) }
                             )
                         }
@@ -449,6 +457,7 @@ private fun ReadingTextItem(
     story: StoryText,
     progress: TextProgressEntity?,
     hasCachedIllustration: Boolean,
+    coverModel: Any?,
     onClick: () -> Unit
 ) {
     val passed = progress?.passedReading == true
@@ -467,6 +476,17 @@ private fun ReadingTextItem(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (coverModel != null) {
+                AsyncImage(
+                    model = coverModel,
+                    contentDescription = "صورة ${story.title}",
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp)),
+                    contentScale = ContentScale.Crop
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
