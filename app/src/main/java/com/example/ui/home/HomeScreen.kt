@@ -309,7 +309,10 @@ private fun LevelPathCard(
     val levelTitle = when (level) {
         1 -> "المستوى الأول · البداية الواضحة"
         2 -> "المستوى الثاني · الطلاقة والدقّة"
-        else -> "المستوى الثالث · القراءة دون تشكيل"
+        3 -> "المستوى الثالث · القراءة دون تشكيل"
+        4 -> "المستوى الرابع · قراءة مستقلة"
+        5 -> "المستوى الخامس · نصوص معلوماتية"
+        else -> "المستوى $level"
     }
 
     val passedCount = texts.count { progressMap[it.id]?.passedReading == true }

@@ -79,14 +79,17 @@ class AppRepository(
         db.textProgressDao().observeAll().map { list -> list.associateBy { it.textId } }
 
     fun observeUnlockedLevels(): Flow<Set<Int>> = observeProgressMap().map { progressMap ->
-        val unlocked = mutableSetOf(1)
-        val level1Texts = seedRepository.getTextsForLevel(1)
-        if (level1Texts.isNotEmpty() && level1Texts.all { progressMap[it.id]?.passedReading == true }) {
-            unlocked.add(2)
-        }
-        val level2Texts = seedRepository.getTextsForLevel(2)
-        if (unlocked.contains(2) && level2Texts.isNotEmpty() && level2Texts.all { progressMap[it.id]?.passedReading == true }) {
-            unlocked.add(3)
+        val levels = seedRepository.getAllTexts().map { it.level }.distinct().sorted()
+        if (levels.isEmpty()) return@map setOf(1)
+        val unlocked = mutableSetOf(levels.first())
+        for ((prevLevel, nextLevel) in levels.zipWithNext()) {
+            val prevTexts = seedRepository.getTextsForLevel(prevLevel)
+            if (unlocked.contains(prevLevel) &&
+                prevTexts.isNotEmpty() &&
+                prevTexts.all { progressMap[it.id]?.passedReading == true }
+            ) {
+                unlocked.add(nextLevel)
+            }
         }
         unlocked
     }

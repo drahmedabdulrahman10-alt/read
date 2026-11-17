@@ -23,7 +23,7 @@ enum class LevelTab {
 }
 
 data class HomeUiState(
-    val levels: List<Int> = listOf(1, 2, 3),
+    val levels: List<Int> = emptyList(),
     val textsByLevel: Map<Int, List<StoryText>> = emptyMap(),
     val progressMap: Map<String, TextProgressEntity> = emptyMap(),
     val bundledCoverUris: Map<String, String> = emptyMap(),
@@ -31,11 +31,7 @@ data class HomeUiState(
     val todayMinutes: Int = 0,
     val dailyGoalMinutes: Int = MasteryConfig.DAILY_GOAL_MINUTES,
     val showOptionalAiCard: Boolean = false,
-    val selectedTabByLevel: Map<Int, LevelTab> = mapOf(
-        1 to LevelTab.READING,
-        2 to LevelTab.READING,
-        3 to LevelTab.READING
-    )
+    val selectedTabByLevel: Map<Int, LevelTab> = emptyMap()
 )
 
 class HomeViewModel(
@@ -44,16 +40,18 @@ class HomeViewModel(
     private val bundledContent: BundledContent
 ) : ViewModel() {
 
+    private val allLevels: List<Int> = repository.allTexts
+        .map { it.level }
+        .distinct()
+        .sorted()
+        .ifEmpty { listOf(1) }
+
     private val bundledCoversById: Map<String, String> = repository.allTexts
         .mapNotNull { story -> bundledContent.coverUri(story.id)?.let { story.id to it } }
         .toMap()
 
     private val selectedTabs = MutableStateFlow(
-        mapOf(
-            1 to LevelTab.READING,
-            2 to LevelTab.READING,
-            3 to LevelTab.READING
-        )
+        allLevels.associateWith { LevelTab.READING }
     )
 
     val uiState: StateFlow<HomeUiState> = combine(
@@ -65,7 +63,7 @@ class HomeViewModel(
     ) { progressMap, unlockedLevels, todayMinutes, tabs, settings ->
         val grouped = repository.allTexts.groupBy { it.level }
         HomeUiState(
-            levels = listOf(1, 2, 3),
+            levels = allLevels,
             textsByLevel = grouped,
             progressMap = progressMap,
             bundledCoverUris = bundledCoversById,
@@ -78,8 +76,10 @@ class HomeViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = HomeUiState(
+            levels = allLevels,
             textsByLevel = repository.allTexts.groupBy { it.level },
-            bundledCoverUris = bundledCoversById
+            bundledCoverUris = bundledCoversById,
+            selectedTabByLevel = allLevels.associateWith { LevelTab.READING }
         )
     )
 
