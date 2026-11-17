@@ -16,13 +16,20 @@ import com.example.domain.model.WordResult
 import com.example.domain.model.WordStatus
 import com.example.domain.reading.alignReadingDetailed
 import com.example.domain.reading.computeReadingMetrics
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
+import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
 enum class ReadingStep(val index: Int, val labelAr: String) {
@@ -98,6 +105,7 @@ class ReadingViewModel(
 
     private val sessionStartedAt = System.currentTimeMillis()
     private var practiceLogged = false
+    private var modelPlaybackJob: Job? = null
 
     init {
         val story = repository.getTextById(textId)
@@ -146,39 +154,117 @@ class ReadingViewModel(
 
     // --- Step 1: Listen ---
     fun toggleSlowMode() {
-        _uiState.update { it.copy(slowMode = !it.slowMode) }
+        val nextSlow = !_uiState.value.slowMode
+        _uiState.update { it.copy(slowMode = nextSlow) }
+        audioPlayer.setSpeed(if (nextSlow) GEMINI_SLOW_SPEED else 1.0f)
     }
 
     fun playModelStory() {
         val story = _uiState.value.story ?: return
+        if (story.sentences.isEmpty()) return
         stopPlayback()
-        _uiState.update { it.copy(isPlayingModel = true, listenSentenceIdx = 0, listenWordIdx = -1, ttsNotice = null) }
+        _uiState.update {
+            it.copy(
+                isPlayingModel = true,
+                listenSentenceIdx = 0,
+                listenWordIdx = -1,
+                ttsNotice = null
+            )
+        }
 
         val settings = _uiState.value.settings
-        if (settings.aiEnabled && settings.hasApiKey && !_uiState.value.slowMode) {
-            // Try cached Gemini TTS if available, while still falling back calmly to Android TTS
-            viewModelScope.launch {
-                val ttsRes = aiProvider.generateTtsAudio(
-                    textId = story.id,
-                    text = story.fullText,
-                    modelId = settings.modelsConfig.ttsModel
-                )
-                ttsRes.onSuccess { wavFile ->
-                    audioPlayer.play(wavFile) { msg ->
-                        _uiState.update { it.copy(ttsNotice = msg) }
-                        speakStoryViaAndroidTts(0)
+        if (settings.aiEnabled && settings.hasApiKey) {
+            modelPlaybackJob = viewModelScope.launch {
+                fun fetchSentenceAsync(index: Int): Deferred<Result<File>> = async {
+                    try {
+                        aiProvider.generateTtsAudio(
+                            textId = story.id,
+                            sentenceIndex = index,
+                            text = story.sentences[index].text,
+                            modelId = settings.modelsConfig.ttsModel,
+                            voiceName = settings.modelsConfig.ttsVoice
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Result.failure(t)
                     }
-                }.onFailure { err ->
-                    _uiState.update {
-                        it.copy(ttsNotice = "${err.message ?: "تعذّر الصوت الذكي"} — تم التبديل إلى الصوت المحلي.")
-                    }
-                    speakStoryViaAndroidTts(0)
                 }
+
+                var prefetchedNext: Deferred<Result<File>>? = fetchSentenceAsync(0)
+
+                for (idx in story.sentences.indices) {
+                    ensureActive()
+                    _uiState.update {
+                        it.copy(
+                            listenSentenceIdx = idx,
+                            listenWordIdx = -1,
+                            isPlayingModel = true
+                        )
+                    }
+
+                    val currentDeferred = prefetchedNext ?: fetchSentenceAsync(idx)
+                    val ttsRes = currentDeferred.await()
+                    ensureActive()
+
+                    val wavFile = ttsRes.getOrElse { err ->
+                        prefetchedNext = null
+                        _uiState.update {
+                            it.copy(ttsNotice = "${err.message ?: "تعذّر الصوت الذكي"} — تم التبديل إلى الصوت المحلي.")
+                        }
+                        speakStoryViaAndroidTts(idx)
+                        return@launch
+                    }
+
+                    // Pre-fetch the next sentence while the current sentence plays
+                    prefetchedNext = if (idx + 1 < story.sentences.size) {
+                        fetchSentenceAsync(idx + 1)
+                    } else {
+                        null
+                    }
+
+                    val speed = if (_uiState.value.slowMode) GEMINI_SLOW_SPEED else 1.0f
+                    val playRes = playWavSentence(wavFile, speed)
+                    ensureActive()
+
+                    playRes.onFailure { err ->
+                        prefetchedNext?.cancel()
+                        prefetchedNext = null
+                        _uiState.update {
+                            it.copy(ttsNotice = "${err.message ?: "تعذّر تشغيل الملف الصوتي."} — تم التبديل إلى الصوت المحلي.")
+                        }
+                        speakStoryViaAndroidTts(idx)
+                        return@launch
+                    }
+                }
+
+                _uiState.update { it.copy(isPlayingModel = false, listenWordIdx = -1) }
             }
         } else {
             speakStoryViaAndroidTts(0)
         }
     }
+
+    private suspend fun playWavSentence(file: File, speed: Float): Result<Unit> =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                audioPlayer.stop()
+            }
+            audioPlayer.play(
+                file = file,
+                speed = speed,
+                onCompletion = {
+                    if (cont.isActive) {
+                        cont.resume(Result.success(Unit))
+                    }
+                },
+                onError = { msg ->
+                    if (cont.isActive) {
+                        cont.resume(Result.failure(IllegalStateException(msg)))
+                    }
+                }
+            )
+        }
 
     private fun speakStoryViaAndroidTts(index: Int) {
         val story = _uiState.value.story ?: return
@@ -203,6 +289,8 @@ class ReadingViewModel(
     }
 
     fun stopPlayback() {
+        modelPlaybackJob?.cancel()
+        modelPlaybackJob = null
         _uiState.update { it.copy(isPlayingModel = false, listenWordIdx = -1) }
         ttsEngine.stop()
         audioPlayer.stop()
@@ -594,6 +682,10 @@ class ReadingViewModel(
         super.onCleared()
         stopPlayback()
         readingCoordinator.cancelCapture()
+    }
+
+    companion object {
+        const val GEMINI_SLOW_SPEED = 0.75f
     }
 
     class Factory(

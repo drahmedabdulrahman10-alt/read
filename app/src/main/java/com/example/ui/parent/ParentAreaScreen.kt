@@ -32,6 +32,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -211,6 +212,7 @@ fun ParentAreaScreen(
                                 state = state,
                                 onToggleAi = { viewModel.setAiEnabled(it) },
                                 onSaveApiKey = { viewModel.saveApiKey(it) },
+                                onTestConnection = { viewModel.testConnection(it) },
                                 onSelectEngine = { viewModel.setEngineMode(it) },
                                 onSaveModels = { viewModel.saveModelsConfig(it) },
                                 onChangeTextSize = { viewModel.setStoryTextSize(it) },
@@ -519,6 +521,7 @@ private fun ParentSettingsContent(
     state: ParentUiState,
     onToggleAi: (Boolean) -> Unit,
     onSaveApiKey: (String) -> Unit,
+    onTestConnection: (GeminiModelsConfig) -> Unit,
     onSelectEngine: (SpeechEngineMode) -> Unit,
     onSaveModels: (GeminiModelsConfig) -> Unit,
     onChangeTextSize: (Float) -> Unit,
@@ -535,6 +538,16 @@ private fun ParentSettingsContent(
     var visionModel by remember(models.visionModel) { mutableStateOf(models.visionModel) }
     var imageModel by remember(models.imageModel) { mutableStateOf(models.imageModel) }
     var ttsModel by remember(models.ttsModel) { mutableStateOf(models.ttsModel) }
+    var ttsVoice by remember(models.ttsVoice) { mutableStateOf(models.ttsVoice) }
+
+    val currentEditedConfig = GeminiModelsConfig(
+        transcriptionModel = transcriptionModel,
+        coachModel = coachModel,
+        visionModel = visionModel,
+        imageModel = imageModel,
+        ttsModel = ttsModel,
+        ttsVoice = ttsVoice
+    )
 
     // AI Toggle & Key
     Card(
@@ -577,7 +590,10 @@ private fun ParentSettingsContent(
                     .testTag("settings_api_key_input")
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Button(
                     onClick = {
                         onSaveApiKey(apiKeyInput)
@@ -590,6 +606,77 @@ private fun ParentSettingsContent(
                 if (state.settings.hasApiKey) {
                     OutlinedButton(onClick = { onSaveApiKey("") }) {
                         Text("حذف المفتاح")
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = { onTestConnection(currentEditedConfig) },
+                enabled = !state.isTestingConnection,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("test_connection_button")
+            ) {
+                if (state.isTestingConnection) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Text("اختبار الاتصال")
+            }
+
+            if (state.connectionTestResults.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("connection_test_results"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    state.connectionTestResults.forEach { res ->
+                        Surface(
+                            color = if (res.isWorking) WarmOffWhite else CorrectionRedContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (res.isWorking) CalmGreen.copy(alpha = 0.4f) else CorrectionRed.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = res.modelId,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = DeepNavy
+                                    )
+                                    if (res.isWorking) {
+                                        Text(
+                                            text = "✓ يعمل",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = CalmGreen,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                if (!res.isWorking && !res.errorAr.isNullOrBlank()) {
+                                    Text(
+                                        text = res.errorAr,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = CorrectionRed
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -686,18 +773,17 @@ private fun ParentSettingsContent(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = ttsVoice,
+                        onValueChange = { ttsVoice = it },
+                        label = { Text("صوت النطق (TTS Voice)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
-                                onSaveModels(
-                                    GeminiModelsConfig(
-                                        transcriptionModel = transcriptionModel,
-                                        coachModel = coachModel,
-                                        visionModel = visionModel,
-                                        imageModel = imageModel,
-                                        ttsModel = ttsModel
-                                    )
-                                )
+                                onSaveModels(currentEditedConfig)
                             }
                         ) {
                             Text("حفظ النماذج")
@@ -710,6 +796,7 @@ private fun ParentSettingsContent(
                                 visionModel = def.visionModel
                                 imageModel = def.imageModel
                                 ttsModel = def.ttsModel
+                                ttsVoice = def.ttsVoice
                                 onSaveModels(def)
                             }
                         ) {

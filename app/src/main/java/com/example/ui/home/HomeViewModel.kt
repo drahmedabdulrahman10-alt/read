@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppRepository
 import com.example.data.local.db.TextProgressEntity
+import com.example.data.local.prefs.SettingsDataStore
 import com.example.domain.model.DictationMode
 import com.example.domain.model.MasteryConfig
 import com.example.domain.model.StoryText
@@ -13,7 +14,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
-import java.io.File
+import kotlinx.coroutines.launch
 
 enum class LevelTab {
     READING,
@@ -27,6 +28,7 @@ data class HomeUiState(
     val unlockedLevels: Set<Int> = setOf(1),
     val todayMinutes: Int = 0,
     val dailyGoalMinutes: Int = MasteryConfig.DAILY_GOAL_MINUTES,
+    val showOptionalAiCard: Boolean = false,
     val selectedTabByLevel: Map<Int, LevelTab> = mapOf(
         1 to LevelTab.READING,
         2 to LevelTab.READING,
@@ -35,7 +37,8 @@ data class HomeUiState(
 )
 
 class HomeViewModel(
-    private val repository: AppRepository
+    private val repository: AppRepository,
+    private val settingsDataStore: SettingsDataStore
 ) : ViewModel() {
 
     private val selectedTabs = MutableStateFlow(
@@ -50,8 +53,9 @@ class HomeViewModel(
         repository.observeProgressMap(),
         repository.observeUnlockedLevels(),
         repository.observeTodayMinutes(),
-        selectedTabs
-    ) { progressMap, unlockedLevels, todayMinutes, tabs ->
+        selectedTabs,
+        settingsDataStore.settingsFlow
+    ) { progressMap, unlockedLevels, todayMinutes, tabs, settings ->
         val grouped = repository.allTexts.groupBy { it.level }
         HomeUiState(
             levels = listOf(1, 2, 3),
@@ -59,6 +63,7 @@ class HomeViewModel(
             progressMap = progressMap,
             unlockedLevels = unlockedLevels,
             todayMinutes = todayMinutes,
+            showOptionalAiCard = !settings.hasApiKey && !settings.aiHintDismissed,
             selectedTabByLevel = tabs
         )
     }.stateIn(
@@ -68,6 +73,12 @@ class HomeViewModel(
             textsByLevel = repository.allTexts.groupBy { it.level }
         )
     )
+
+    fun dismissOptionalAiCard() {
+        viewModelScope.launch {
+            settingsDataStore.dismissAiHint()
+        }
+    }
 
     fun selectTab(level: Int, tab: LevelTab) {
         selectedTabs.value = selectedTabs.value.toMutableMap().apply {
@@ -86,10 +97,13 @@ class HomeViewModel(
         return passedModes.contains(prevMode.name)
     }
 
-    class Factory(private val repository: AppRepository) : ViewModelProvider.Factory {
+    class Factory(
+        private val repository: AppRepository,
+        private val settingsDataStore: SettingsDataStore
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return HomeViewModel(repository) as T
+            return HomeViewModel(repository, settingsDataStore) as T
         }
     }
 }

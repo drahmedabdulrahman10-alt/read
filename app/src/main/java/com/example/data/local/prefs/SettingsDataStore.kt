@@ -20,6 +20,7 @@ private val Context.appDataStore: DataStore<Preferences> by preferencesDataStore
 data class AppSettings(
     val aiEnabled: Boolean = false,
     val hasApiKey: Boolean = false,
+    val aiHintDismissed: Boolean = false,
     val engineMode: SpeechEngineMode = SpeechEngineMode.DEVICE,
     val storyTextSizeSp: Float = MasteryConfig.DEFAULT_TEXT_SIZE_SP,
     val isPinSet: Boolean = false,
@@ -30,6 +31,7 @@ class SettingsDataStore(private val context: Context) {
     private object Keys {
         val AI_ENABLED = booleanPreferencesKey("ai_enabled")
         val ENCRYPTED_API_KEY = stringPreferencesKey("encrypted_api_key")
+        val AI_HINT_DISMISSED = booleanPreferencesKey("ai_hint_dismissed")
         val ENGINE_MODE = stringPreferencesKey("engine_mode")
         val STORY_TEXT_SIZE_SP = floatPreferencesKey("story_text_size_sp")
         val PARENT_PIN_HASH = stringPreferencesKey("parent_pin_hash")
@@ -38,6 +40,7 @@ class SettingsDataStore(private val context: Context) {
         val MODEL_VISION = stringPreferencesKey("model_vision")
         val MODEL_IMAGE = stringPreferencesKey("model_image")
         val MODEL_TTS = stringPreferencesKey("model_tts")
+        val TTS_VOICE = stringPreferencesKey("tts_voice")
     }
 
     val settingsFlow: Flow<AppSettings> = context.appDataStore.data.map { prefs ->
@@ -50,6 +53,7 @@ class SettingsDataStore(private val context: Context) {
         AppSettings(
             aiEnabled = prefs[Keys.AI_ENABLED] ?: false,
             hasApiKey = encryptedKey.isNotBlank(),
+            aiHintDismissed = prefs[Keys.AI_HINT_DISMISSED] ?: false,
             engineMode = engineMode,
             storyTextSizeSp = (prefs[Keys.STORY_TEXT_SIZE_SP] ?: MasteryConfig.DEFAULT_TEXT_SIZE_SP)
                 .coerceIn(MasteryConfig.MIN_TEXT_SIZE_SP, MasteryConfig.MAX_TEXT_SIZE_SP),
@@ -64,7 +68,9 @@ class SettingsDataStore(private val context: Context) {
                 imageModel = prefs[Keys.MODEL_IMAGE]?.takeIf { it.isNotBlank() }
                     ?: defaults.imageModel,
                 ttsModel = prefs[Keys.MODEL_TTS]?.takeIf { it.isNotBlank() }
-                    ?: defaults.ttsModel
+                    ?: defaults.ttsModel,
+                ttsVoice = prefs[Keys.TTS_VOICE]?.takeIf { it.isNotBlank() }
+                    ?: defaults.ttsVoice
             )
         )
     }
@@ -115,6 +121,13 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.MODEL_VISION] = config.visionModel.trim().ifBlank { defaults.visionModel }
             prefs[Keys.MODEL_IMAGE] = config.imageModel.trim().ifBlank { defaults.imageModel }
             prefs[Keys.MODEL_TTS] = config.ttsModel.trim().ifBlank { defaults.ttsModel }
+            prefs[Keys.TTS_VOICE] = config.ttsVoice.trim().ifBlank { defaults.ttsVoice }
+        }
+    }
+
+    suspend fun dismissAiHint() {
+        context.appDataStore.edit { prefs ->
+            prefs[Keys.AI_HINT_DISMISSED] = true
         }
     }
 

@@ -1,5 +1,6 @@
 package com.example.data.ai
 
+import com.example.domain.model.GeminiModelsConfig
 import java.io.File
 
 data class PaperMistakeSuggestion(
@@ -11,6 +12,12 @@ data class PaperMistakeSuggestion(
 data class PaperAnalysisResult(
     val rawTranscription: String,
     val suggestions: List<PaperMistakeSuggestion>
+)
+
+data class ModelConnectionResult(
+    val modelId: String,
+    val isWorking: Boolean,
+    val errorAr: String? = null
 )
 
 interface AiProvider {
@@ -29,7 +36,10 @@ interface AiProvider {
     ): Result<File>
     suspend fun generateTtsAudio(
         textId: String,
+        sentenceIndex: Int,
         text: String,
-        modelId: String
+        modelId: String,
+        voiceName: String = GeminiModelsConfig().ttsVoice
     ): Result<File>
+    suspend fun testModelsConnection(config: GeminiModelsConfig): List<ModelConnectionResult>
 }

@@ -16,11 +16,12 @@ object MasteryConfig {
 
 @JsonClass(generateAdapter = true)
 data class GeminiModelsConfig(
-    val transcriptionModel: String = "gemini-2.5-flash",
-    val coachModel: String = "gemini-2.5-flash",
-    val visionModel: String = "gemini-2.5-flash",
-    val imageModel: String = "gemini-2.0-flash-preview-image-generation",
-    val ttsModel: String = "gemini-2.5-flash-preview-tts"
+    val transcriptionModel: String = "gemini-4-hydrogen",
+    val coachModel: String = "gemini-4-hydrogen",
+    val visionModel: String = "gemini-4-hydrogen",
+    val imageModel: String = "gemini-nano-banana-2.1",
+    val ttsModel: String = "gemini-3.8-flash-tts",
+    val ttsVoice: String = "Vindemiatrix"
 )
 
 enum class SpeechEngineMode(val labelAr: String) {

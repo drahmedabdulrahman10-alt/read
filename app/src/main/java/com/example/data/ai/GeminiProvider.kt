@@ -7,7 +7,12 @@ import com.example.data.speech.EngineTranscript
 import com.example.data.speech.SpeechListener
 import com.example.data.speech.WavRecorder
 import com.example.domain.dictation.checkDictation
+import com.example.domain.model.GeminiModelsConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -20,6 +25,159 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+object GeminiRequestBuilder {
+    const val BASE_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+    const val API_KEY_HEADER = "x-goog-api-key"
+    const val DEFAULT_TTS_STYLE = "calm, clear, and steady"
+    const val CONNECTION_TEST_TEXT_PROMPT = "أجب بكلمة نعم"
+    const val CONNECTION_TEST_TTS_WORD = "مَرْحَبًا"
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    fun cleanModelId(modelId: String): String =
+        modelId.trim().removePrefix("models/")
+
+    fun generateContentUrl(modelId: String): String =
+        "$BASE_MODELS_URL/${cleanModelId(modelId)}:generateContent"
+
+    fun imagenPredictUrl(modelId: String): String =
+        "$BASE_MODELS_URL/${cleanModelId(modelId)}:predict"
+
+    fun modelGetUrl(modelId: String): String =
+        "$BASE_MODELS_URL/${cleanModelId(modelId)}"
+
+    fun buildPostRequest(url: String, apiKey: String, body: JSONObject): Request =
+        Request.Builder()
+            .url(url)
+            .header(API_KEY_HEADER, apiKey)
+            .post(body.toString().toRequestBody(jsonMediaType))
+            .build()
+
+    fun buildGetRequest(url: String, apiKey: String): Request =
+        Request.Builder()
+            .url(url)
+            .header(API_KEY_HEADER, apiKey)
+            .get()
+            .build()
+
+    fun buildInlineMediaBody(prompt: String, mimeType: String, base64Data: String): JSONObject =
+        JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put(
+                        "parts",
+                        JSONArray()
+                            .put(JSONObject().put("text", prompt))
+                            .put(
+                                JSONObject().put(
+                                    "inlineData",
+                                    JSONObject()
+                                        .put("mimeType", mimeType)
+                                        .put("data", base64Data)
+                                )
+                            )
+                    )
+                )
+            )
+        }
+
+    fun buildTextBody(prompt: String): JSONObject =
+        JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", prompt))
+                    )
+                )
+            )
+        }
+
+    fun buildImageGenerateContentBody(prompt: String): JSONObject =
+        JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", prompt))
+                    )
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject()
+                    .put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
+                    .put("imageConfig", JSONObject().put("aspectRatio", "16:9"))
+            )
+        }
+
+    fun supportsSpeechMetadata(modelId: String): Boolean {
+        val clean = cleanModelId(modelId).lowercase()
+        return !clean.startsWith("gemini-2.") && !clean.startsWith("gemini-3.1-")
+    }
+
+    fun buildTtsRequestBody(
+        text: String,
+        modelId: String,
+        voiceName: String,
+        style: String = DEFAULT_TTS_STYLE
+    ): JSONObject {
+        val defaults = GeminiModelsConfig()
+        val effectiveVoice = voiceName.trim().ifBlank { defaults.ttsVoice }
+
+        val textPart = JSONObject().put("text", text)
+        if (supportsSpeechMetadata(modelId) && style.isNotBlank()) {
+            textPart.put("speechMetadata", JSONObject().put("style", style))
+        }
+
+        val voiceConfig = if (
+            effectiveVoice.startsWith("voice_") || effectiveVoice.startsWith("voicekey_")
+        ) {
+            JSONObject().put("voice", effectiveVoice)
+        } else {
+            JSONObject().put(
+                "prebuiltVoiceConfig",
+                JSONObject().put("voiceName", effectiveVoice)
+            )
+        }
+
+        return JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(textPart))
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject()
+                    .put("responseModalities", JSONArray().put("AUDIO"))
+                    .put(
+                        "speechConfig",
+                        JSONObject().put("voiceConfig", voiceConfig)
+                    )
+            )
+        }
+    }
+
+    fun isRiffWav(bytes: ByteArray): Boolean {
+        return bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'A'.code.toByte() &&
+            bytes[10] == 'V'.code.toByte() &&
+            bytes[11] == 'E'.code.toByte()
+    }
+}
+
 class GeminiProvider(
     private val context: Context,
     private val settingsDataStore: SettingsDataStore
@@ -30,8 +188,6 @@ class GeminiProvider(
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
-
-    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private suspend fun requireKeyAndEnabled(): Result<String> {
         val settings = settingsDataStore.settingsFlow.first()
@@ -54,28 +210,7 @@ class GeminiProvider(
 
             val base64Wav = Base64.encodeToString(wavFile.readBytes(), Base64.NO_WRAP)
             val prompt = "Transcribe exactly what the speaker said in Arabic, word for word, including mistakes, repetitions and wrong words. Do not correct anything. Do not add words. Output only the transcript."
-
-            val body = JSONObject().apply {
-                put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject().put(
-                            "parts",
-                            JSONArray()
-                                .put(JSONObject().put("text", prompt))
-                                .put(
-                                    JSONObject().put(
-                                        "inlineData",
-                                        JSONObject()
-                                            .put("mimeType", "audio/wav")
-                                            .put("data", base64Wav)
-                                    )
-                                )
-                        )
-                    )
-                )
-                put("generationConfig", JSONObject().put("temperature", 0.0))
-            }
+            val body = GeminiRequestBuilder.buildInlineMediaBody(prompt, "audio/wav", base64Wav)
 
             postGenerateContent(modelId, apiKey, body).map { json ->
                 extractText(json).trim()
@@ -96,18 +231,7 @@ class GeminiProvider(
 $mistakesSummary
         """.trimIndent()
 
-        val body = JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", prompt))
-                    )
-                )
-            )
-            put("generationConfig", JSONObject().put("temperature", 0.4))
-        }
+        val body = GeminiRequestBuilder.buildTextBody(prompt)
 
         postGenerateContent(modelId, apiKey, body).map { json ->
             extractText(json).trim()
@@ -130,27 +254,7 @@ $mistakesSummary
 Transcribe exactly what is written in Arabic in this handwritten photo, letter by letter, keeping spelling mistakes; do not correct anything. Output only the exact Arabic words written by the student, separated by spaces.
         """.trimIndent()
 
-        val body = JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject().put(
-                        "parts",
-                        JSONArray()
-                            .put(JSONObject().put("text", prompt))
-                            .put(
-                                JSONObject().put(
-                                    "inlineData",
-                                    JSONObject()
-                                        .put("mimeType", mime)
-                                        .put("data", base64Img)
-                                )
-                            )
-                    )
-                )
-            )
-            put("generationConfig", JSONObject().put("temperature", 0.0))
-        }
+        val body = GeminiRequestBuilder.buildInlineMediaBody(prompt, mime, base64Img)
 
         postGenerateContent(modelId, apiKey, body).map { json ->
             val rawTranscript = extractText(json).trim()
@@ -185,14 +289,15 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
 
         val apiKey = requireKeyAndEnabled().getOrElse { return@withContext Result.failure(it) }
         val prompt = "Flat, calm, modern editorial illustration suitable for teenagers depicting the Arabic story \"$title\": $storyText. Warm cream, cobalt blue, and muted terracotta palette. Strictly no text, no letters, no Arabic or English words inside the image."
+        val cleanModel = GeminiRequestBuilder.cleanModelId(modelId)
 
-        if (modelId.startsWith("imagen", ignoreCase = true)) {
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:predict?key=$apiKey"
+        if (cleanModel.startsWith("imagen", ignoreCase = true)) {
+            val url = GeminiRequestBuilder.imagenPredictUrl(cleanModel)
             val body = JSONObject().apply {
                 put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
                 put("parameters", JSONObject().put("sampleCount", 1).put("aspectRatio", "16:9"))
             }
-            val result = executeJsonRequest(url, body)
+            val result = executeJsonRequest(GeminiRequestBuilder.buildPostRequest(url, apiKey, body))
             return@withContext result.mapCatching { json ->
                 val predictions = json.optJSONArray("predictions")
                 val b64 = predictions?.optJSONObject(0)?.optString("bytesBase64Encoded").orEmpty()
@@ -201,22 +306,8 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                 cachedFile
             }
         } else {
-            val body = JSONObject().apply {
-                put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject().put(
-                            "parts",
-                            JSONArray().put(JSONObject().put("text", prompt))
-                        )
-                    )
-                )
-                put(
-                    "generationConfig",
-                    JSONObject().put("responseModalities", JSONArray().put("IMAGE"))
-                )
-            }
-            return@withContext postGenerateContent(modelId, apiKey, body).mapCatching { json ->
+            val body = GeminiRequestBuilder.buildImageGenerateContentBody(prompt)
+            return@withContext postGenerateContent(cleanModel, apiKey, body).mapCatching { json ->
                 val b64 = extractInlineBytes(json, mimePrefix = "image/")
                     ?: throw IllegalStateException("لم تُعد الخدمة صورة صالحة.")
                 cachedFile.writeBytes(Base64.decode(b64, Base64.DEFAULT))
@@ -227,71 +318,215 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
 
     override suspend fun generateTtsAudio(
         textId: String,
+        sentenceIndex: Int,
         text: String,
-        modelId: String
+        modelId: String,
+        voiceName: String
     ): Result<File> = withContext(Dispatchers.IO) {
         val cacheDir = File(context.filesDir, "tts_cache").apply { mkdirs() }
-        val cachedFile = File(cacheDir, "${textId}.wav")
+        val cachedFile = File(cacheDir, "${textId}_${sentenceIndex}.wav")
         if (cachedFile.exists() && cachedFile.length() > 44L) {
             return@withContext Result.success(cachedFile)
         }
 
         val apiKey = requireKeyAndEnabled().getOrElse { return@withContext Result.failure(it) }
-        val body = JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", "اقرأ النص العربي التالي قراءة واضحة ومتأنية بالتشكيل الكامل:\n$text"))
-                    )
-                )
-            )
-            put(
-                "generationConfig",
-                JSONObject()
-                    .put("responseModalities", JSONArray().put("AUDIO"))
-                    .put(
-                        "speechConfig",
-                        JSONObject().put(
-                            "voiceConfig",
-                            JSONObject().put(
-                                "prebuiltVoiceConfig",
-                                JSONObject().put("voiceName", "Aoede")
-                            )
-                        )
-                    )
-            )
-        }
+        val body = GeminiRequestBuilder.buildTtsRequestBody(
+            text = text,
+            modelId = modelId,
+            voiceName = voiceName
+        )
 
         postGenerateContent(modelId, apiKey, body).mapCatching { json ->
             val part = findInlineDataPart(json, mimePrefix = "audio/")
                 ?: throw IllegalStateException("الصوت غير متاح من النموذج المحدد.")
             val b64 = part.optString("data")
+            if (b64.isBlank()) throw IllegalStateException("الصوت غير متاح من النموذج المحدد.")
             val mime = part.optString("mimeType").lowercase()
             val bytes = Base64.decode(b64, Base64.DEFAULT)
-            if (mime.contains("wav")) {
-                cachedFile.writeBytes(bytes)
-            } else {
-                // Gemini TTS returns raw PCM (24 kHz mono 16-bit LE) -> wrap with WAV header
-                WavRecorder.writePcmAsWav(bytes, cachedFile, sampleRate = 24_000)
+
+            val tempFile = File(cacheDir, "${textId}_${sentenceIndex}_${System.nanoTime()}.wav.tmp")
+            try {
+                if (mime.contains("wav") || GeminiRequestBuilder.isRiffWav(bytes)) {
+                    tempFile.writeBytes(bytes)
+                } else {
+                    // Raw 24 kHz 16-bit mono PCM -> wrap with WAV header
+                    WavRecorder.writePcmAsWav(bytes, tempFile, sampleRate = 24_000)
+                }
+                if (!tempFile.renameTo(cachedFile)) {
+                    tempFile.copyTo(cachedFile, overwrite = true)
+                    tempFile.delete()
+                }
+            } finally {
+                if (tempFile.exists()) {
+                    tempFile.delete()
+                }
             }
             cachedFile
         }
     }
 
-    private fun postGenerateContent(modelId: String, apiKey: String, body: JSONObject): Result<JSONObject> {
-        val cleanModel = modelId.trim()
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent?key=$apiKey"
-        return executeJsonRequest(url, body)
+    private enum class ProbeKind { TEXT, IMAGE_META, TTS }
+
+    private data class ModelProbe(val kind: ProbeKind, val modelId: String)
+
+    override suspend fun testModelsConnection(config: GeminiModelsConfig): List<ModelConnectionResult> =
+        withContext(Dispatchers.IO) {
+            val defaults = GeminiModelsConfig()
+            val textModels = listOf(
+                config.transcriptionModel.trim().ifBlank { defaults.transcriptionModel },
+                config.coachModel.trim().ifBlank { defaults.coachModel },
+                config.visionModel.trim().ifBlank { defaults.visionModel }
+            ).map { GeminiRequestBuilder.cleanModelId(it) }.distinct()
+
+            val imageModel = GeminiRequestBuilder.cleanModelId(
+                config.imageModel.trim().ifBlank { defaults.imageModel }
+            )
+            val ttsModel = GeminiRequestBuilder.cleanModelId(
+                config.ttsModel.trim().ifBlank { defaults.ttsModel }
+            )
+            val voice = config.ttsVoice.trim().ifBlank { defaults.ttsVoice }
+
+            val probes = buildList {
+                textModels.forEach { add(ModelProbe(ProbeKind.TEXT, it)) }
+                add(ModelProbe(ProbeKind.IMAGE_META, imageModel))
+                add(ModelProbe(ProbeKind.TTS, ttsModel))
+            }.distinct()
+
+            val apiKey = try {
+                settingsDataStore.getDecryptedApiKey()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                ""
+            }
+
+            if (apiKey.isBlank()) {
+                val missingKeyMsg = "لم يُدخَل مفتاح Gemini في إعدادات وليّ الأمر."
+                return@withContext probes.map { probe ->
+                    ModelConnectionResult(
+                        modelId = probe.modelId,
+                        isWorking = false,
+                        errorAr = missingKeyMsg
+                    )
+                }
+            }
+
+            coroutineScope {
+                probes.map { probe ->
+                    async {
+                        runSingleProbe(probe, apiKey, voice)
+                    }
+                }.awaitAll()
+            }
+        }
+
+    private fun runSingleProbe(
+        probe: ModelProbe,
+        apiKey: String,
+        voiceName: String
+    ): ModelConnectionResult {
+        return try {
+            when (probe.kind) {
+                ProbeKind.TEXT -> {
+                    val body = GeminiRequestBuilder.buildTextBody(
+                        GeminiRequestBuilder.CONNECTION_TEST_TEXT_PROMPT
+                    )
+                    postGenerateContent(probe.modelId, apiKey, body).fold(
+                        onSuccess = { json ->
+                            val hasCandidates = (json.optJSONArray("candidates")?.length() ?: 0) > 0
+                            if (hasCandidates) {
+                                ModelConnectionResult(modelId = probe.modelId, isWorking = true)
+                            } else {
+                                ModelConnectionResult(
+                                    modelId = probe.modelId,
+                                    isWorking = false,
+                                    errorAr = "لم يُرجع النموذج استجابة صالحة."
+                                )
+                            }
+                        },
+                        onFailure = { err ->
+                            ModelConnectionResult(
+                                modelId = probe.modelId,
+                                isWorking = false,
+                                errorAr = err.message ?: "تعذّر الاتصال بالنموذج."
+                            )
+                        }
+                    )
+                }
+
+                ProbeKind.IMAGE_META -> {
+                    val url = GeminiRequestBuilder.modelGetUrl(probe.modelId)
+                    val req = GeminiRequestBuilder.buildGetRequest(url, apiKey)
+                    executeJsonRequest(req).fold(
+                        onSuccess = { json ->
+                            if (json.optString("name").isNotBlank()) {
+                                ModelConnectionResult(modelId = probe.modelId, isWorking = true)
+                            } else {
+                                ModelConnectionResult(
+                                    modelId = probe.modelId,
+                                    isWorking = false,
+                                    errorAr = "تعذّر التحقق من بيانات النموذج."
+                                )
+                            }
+                        },
+                        onFailure = { err ->
+                            ModelConnectionResult(
+                                modelId = probe.modelId,
+                                isWorking = false,
+                                errorAr = err.message ?: "تعذّر الوصول للنموذج المحدد."
+                            )
+                        }
+                    )
+                }
+
+                ProbeKind.TTS -> {
+                    val body = GeminiRequestBuilder.buildTtsRequestBody(
+                        text = GeminiRequestBuilder.CONNECTION_TEST_TTS_WORD,
+                        modelId = probe.modelId,
+                        voiceName = voiceName
+                    )
+                    postGenerateContent(probe.modelId, apiKey, body).fold(
+                        onSuccess = { json ->
+                            val audioPart = findInlineDataPart(json, mimePrefix = "audio/")
+                            if (audioPart != null && audioPart.optString("data").isNotBlank()) {
+                                ModelConnectionResult(modelId = probe.modelId, isWorking = true)
+                            } else {
+                                ModelConnectionResult(
+                                    modelId = probe.modelId,
+                                    isWorking = false,
+                                    errorAr = "الصوت غير متاح من النموذج المحدد."
+                                )
+                            }
+                        },
+                        onFailure = { err ->
+                            ModelConnectionResult(
+                                modelId = probe.modelId,
+                                isWorking = false,
+                                errorAr = err.message ?: "تعذّر الاتصال بنموذج الصوت."
+                            )
+                        }
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            ModelConnectionResult(
+                modelId = probe.modelId,
+                isWorking = false,
+                errorAr = "حدث خطأ غير متوقع: ${t.localizedMessage ?: "تعذّر الاختبار"}"
+            )
+        }
     }
 
-    private fun executeJsonRequest(url: String, body: JSONObject): Result<JSONObject> {
+    private fun postGenerateContent(modelId: String, apiKey: String, body: JSONObject): Result<JSONObject> {
+        val url = GeminiRequestBuilder.generateContentUrl(modelId)
+        val req = GeminiRequestBuilder.buildPostRequest(url, apiKey, body)
+        return executeJsonRequest(req)
+    }
+
+    private fun executeJsonRequest(req: Request): Result<JSONObject> {
         return try {
-            val req = Request.Builder()
-                .url(url)
-                .post(body.toString().toRequestBody(jsonMediaType))
-                .build()
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
@@ -318,7 +553,9 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
         val parts = first.optJSONObject("content")?.optJSONArray("parts") ?: return ""
         val sb = StringBuilder()
         for (i in 0 until parts.length()) {
-            val t = parts.optJSONObject(i)?.optString("text").orEmpty()
+            val part = parts.optJSONObject(i) ?: continue
+            if (part.optBoolean("thought", false)) continue
+            val t = part.optString("text")
             if (t.isNotBlank()) sb.append(t)
         }
         return sb.toString()

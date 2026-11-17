@@ -45,7 +45,10 @@ fun AppNavHost(container: AppContainer) {
     ) {
         composable(Routes.HOME) {
             val vm: HomeViewModel = viewModel(
-                factory = HomeViewModel.Factory(container.repository)
+                factory = HomeViewModel.Factory(
+                    repository = container.repository,
+                    settingsDataStore = container.settingsDataStore
+                )
             )
             HomeScreen(
                 viewModel = vm,
@@ -119,7 +122,8 @@ fun AppNavHost(container: AppContainer) {
             val vm: ParentViewModel = viewModel(
                 factory = ParentViewModel.Factory(
                     repository = container.repository,
-                    settingsDataStore = container.settingsDataStore
+                    settingsDataStore = container.settingsDataStore,
+                    aiProvider = container.aiProvider
                 )
             )
             ParentAreaScreen(

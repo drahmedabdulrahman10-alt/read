@@ -43,6 +43,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -143,6 +144,15 @@ fun HomeScreen(
                     )
                 }
 
+                if (state.showOptionalAiCard) {
+                    item(key = "optional_ai_card") {
+                        OptionalAiCard(
+                            onSetup = onOpenParent,
+                            onDismiss = { viewModel.dismissOptionalAiCard() }
+                        )
+                    }
+                }
+
                 state.levels.forEach { level ->
                     val unlocked = level in state.unlockedLevels
                     val texts = state.textsByLevel[level].orEmpty()
@@ -166,6 +176,53 @@ fun HomeScreen(
                     }
                 }
                 item { Spacer(modifier = Modifier.height(24.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OptionalAiCard(
+    onSetup: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("optional_ai_card"),
+        colors = CardDefaults.cardColors(containerColor = WarmSurface),
+        border = BorderStroke(1.dp, WarmBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "ميزات إضافية اختيارية",
+                style = MaterialTheme.typography.titleMedium,
+                color = DeepNavy
+            )
+            Text(
+                text = "صوت أوضح وصور للقصص عند إضافة مفتاح Gemini من منطقة وليّ الأمر.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MutedNavy
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onSetup,
+                    modifier = Modifier.testTag("optional_ai_setup_button")
+                ) {
+                    Text("إعداد")
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("optional_ai_dismiss_button")
+                ) {
+                    Text("لا أريد", color = MutedNavy)
+                }
             }
         }
     }

@@ -4,6 +4,8 @@ import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.ai.AiProvider
+import com.example.data.ai.ModelConnectionResult
 import com.example.data.local.AppRepository
 import com.example.data.local.DayPracticeUi
 import com.example.data.local.db.ReadingSessionSummaryEntity
@@ -14,6 +16,7 @@ import com.example.domain.model.DictationCategory
 import com.example.domain.model.DictationMode
 import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.SpeechEngineMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -40,17 +43,21 @@ data class ParentUiState(
     val wordBank: List<WordBankEntity> = emptyList(),
     val totalOverrides: Int = 0,
     val isApi33Plus: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val isTestingConnection: Boolean = false,
+    val connectionTestResults: List<ModelConnectionResult> = emptyList()
 )
 
 class ParentViewModel(
     private val repository: AppRepository,
-    private val settingsDataStore: SettingsDataStore
+    private val settingsDataStore: SettingsDataStore,
+    private val aiProvider: AiProvider
 ) : ViewModel() {
 
     private val isUnlocked = MutableStateFlow(false)
     private val pinError = MutableStateFlow<String?>(null)
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val connectionTestState = MutableStateFlow(ConnectionTestBundle())
 
     private val coreFlows = combine(
         isUnlocked,
@@ -75,8 +82,9 @@ class ParentViewModel(
     val uiState: StateFlow<ParentUiState> = combine(
         coreFlows,
         dataFlows,
-        repository.observeProgressMap()
-    ) { core, data, progressMap ->
+        repository.observeProgressMap(),
+        connectionTestState
+    ) { core, data, progressMap, connTest ->
         val readingLevel = core.unlockedLevels.maxOrNull() ?: 1
         // Dictation level: highest level where at least one mode was passed, or unlocked level
         val dictLevel = repository.allTexts
@@ -112,7 +120,9 @@ class ParentViewModel(
             categoryBreakdowns = groupedMistakes,
             wordBank = data.bank,
             totalOverrides = data.overrides,
-            statusMessage = core.msg
+            statusMessage = core.msg,
+            isTestingConnection = connTest.isTesting,
+            connectionTestResults = connTest.results
         )
     }.stateIn(
         scope = viewModelScope,
@@ -161,11 +171,33 @@ class ParentViewModel(
     fun saveApiKey(rawKey: String) {
         viewModelScope.launch {
             settingsDataStore.setApiKey(rawKey)
+            connectionTestState.value = ConnectionTestBundle()
             statusMessage.value = if (rawKey.isBlank()) {
                 "تم مسح مفتاح Gemini وإيقاف الذكاء الاصطناعي."
             } else {
                 "تم حفظ مفتاح Gemini مشفّرًا على الجهاز فقط."
             }
+        }
+    }
+
+    fun testConnection(config: GeminiModelsConfig = uiState.value.settings.modelsConfig) {
+        if (connectionTestState.value.isTesting) return
+        connectionTestState.value = ConnectionTestBundle(isTesting = true, results = emptyList())
+        viewModelScope.launch {
+            val results = try {
+                aiProvider.testModelsConnection(config)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                listOf(
+                    ModelConnectionResult(
+                        modelId = "Gemini",
+                        isWorking = false,
+                        errorAr = "تعذّر إتمام الاختبار: ${t.localizedMessage ?: "خطأ غير متوقع"}"
+                    )
+                )
+            }
+            connectionTestState.value = ConnectionTestBundle(isTesting = false, results = results)
         }
     }
 
@@ -221,13 +253,19 @@ class ParentViewModel(
         val overrides: Int
     )
 
+    private data class ConnectionTestBundle(
+        val isTesting: Boolean = false,
+        val results: List<ModelConnectionResult> = emptyList()
+    )
+
     class Factory(
         private val repository: AppRepository,
-        private val settingsDataStore: SettingsDataStore
+        private val settingsDataStore: SettingsDataStore,
+        private val aiProvider: AiProvider
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return ParentViewModel(repository, settingsDataStore) as T
+            return ParentViewModel(repository, settingsDataStore, aiProvider) as T
         }
     }
 }
