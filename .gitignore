@@ -8,3 +8,4 @@ local.properties
 .agy-relay/
 gate.log
 debug.keystore
+tools/studio_raw/
