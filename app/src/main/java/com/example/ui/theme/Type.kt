@@ -2,22 +2,30 @@ package com.example.ui.theme
 
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
 
+// Both files are full variable fonts (OFL, from google/fonts). The weight axis is set
+// explicitly so each FontWeight renders at its real weight (API 26+; older devices get the default instance).
+@OptIn(ExperimentalTextApi::class)
+private fun variable(resId: Int, weight: FontWeight) =
+    Font(resId, weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
+
 val StoryArabicFontFamily = FontFamily(
-    Font(R.font.noto_naskh_arabic, FontWeight.Normal),
-    Font(R.font.noto_naskh_arabic, FontWeight.Bold)
+    variable(R.font.noto_naskh_arabic, FontWeight.Normal),
+    variable(R.font.noto_naskh_arabic, FontWeight.Bold)
 )
 
 val UiArabicFontFamily = FontFamily(
-    Font(R.font.readex_pro, FontWeight.Normal),
-    Font(R.font.readex_pro, FontWeight.Medium),
-    Font(R.font.readex_pro, FontWeight.SemiBold),
-    Font(R.font.readex_pro, FontWeight.Bold)
+    variable(R.font.readex_pro, FontWeight.Normal),
+    variable(R.font.readex_pro, FontWeight.Medium),
+    variable(R.font.readex_pro, FontWeight.SemiBold),
+    variable(R.font.readex_pro, FontWeight.Bold)
 )
 
 val Typography = Typography(

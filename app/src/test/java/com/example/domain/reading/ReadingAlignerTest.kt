@@ -1,5 +1,6 @@
 package com.example.domain.reading
 
+import com.example.domain.model.MasteryConfig
 import com.example.domain.model.WordStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -98,5 +99,54 @@ class ReadingAlignerTest {
         assertEquals(4, metrics.expectedCount)
         assertEquals(0.75f, metrics.accuracy, 0.001f)
         assertEquals(6.0f, metrics.wcpm, 0.01f)
+    }
+
+    @Test
+    fun `standalone diacritic or punctuation token in expected text does not shift results`() {
+        val expected = "ذَهَبَ ّ سَامِي ، — إِلَى َ المَلْعَبِ."
+        val heard = listOf("ذهب خالد إلى الملعب")
+        val results = alignReading(expected, heard)
+
+        assertEquals(4, results.size)
+        assertEquals(listOf(0, 1, 2, 3), results.map { it.position })
+        assertEquals(listOf("ذَهَبَ", "سَامِي", "إِلَى", "المَلْعَبِ"), results.map { it.expectedWord })
+        assertEquals(WordStatus.CORRECT, results[0].status)
+        assertEquals(WordStatus.WRONG, results[1].status)
+        assertEquals("خالد", results[1].heardWord)
+        assertEquals(WordStatus.CORRECT, results[2].status)
+        assertEquals(WordStatus.CORRECT, results[3].status)
+    }
+
+    @Test
+    fun `heard transcript with stray punctuation does not add extras or shift alignment`() {
+        val expected = "ذَهَبَ سَامِي إِلَى المَلْعَبِ."
+        val heard = listOf("... ذهب ، — سامي ! ّ إلى ؟ الملعب ...")
+        val detailed = alignReadingDetailed(expected, heard)
+
+        assertEquals(4, detailed.wordResults.size)
+        assertTrue(detailed.wordResults.all { it.status == WordStatus.CORRECT })
+        assertTrue(detailed.extraWords.isEmpty())
+    }
+
+    @Test
+    fun `fuzzy matching disabled when readingFuzzyMaxDistance is zero`() {
+        val prevMaxDistance = MasteryConfig.readingFuzzyMaxDistance
+        val prevMinLength = MasteryConfig.readingFuzzyMinLength
+        try {
+            MasteryConfig.readingFuzzyMaxDistance = 0
+
+            val results = alignReading("لَعِبَ مَعَ فَرِيقِهِ.", listOf("لعب مع فريقي"))
+            assertEquals(WordStatus.CORRECT, results[0].status)
+            assertEquals(WordStatus.CORRECT, results[1].status)
+            assertEquals(WordStatus.WRONG, results[2].status)
+            assertEquals("فريقي", results[2].heardWord)
+
+            // Trailing-alif (tanween) leniency stays active
+            val tanweenResults = alignReading("سَجَّلَ هَدَفًا.", listOf("سجل هدف"))
+            assertTrue(tanweenResults.all { it.status == WordStatus.CORRECT })
+        } finally {
+            MasteryConfig.readingFuzzyMaxDistance = prevMaxDistance
+            MasteryConfig.readingFuzzyMinLength = prevMinLength
+        }
     }
 }

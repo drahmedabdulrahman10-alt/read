@@ -10,6 +10,8 @@ object MasteryConfig {
     const val MIN_TEXT_SIZE_SP = 24f
     const val DEFAULT_TEXT_SIZE_SP = 26f
     const val MAX_TEXT_SIZE_SP = 36f
+    var readingFuzzyMinLength: Int = 4
+    var readingFuzzyMaxDistance: Int = 1
 }
 
 @JsonClass(generateAdapter = true)

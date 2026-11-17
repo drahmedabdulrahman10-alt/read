@@ -45,51 +45,38 @@ class ReadingCoordinator(
         val isApi33Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
         if (!aiReady) {
+            usingWavCapture = false
             activeMode = SpeechEngineMode.DEVICE
             activeNote = if (requestedMode != SpeechEngineMode.DEVICE) {
                 "الذكاء الاصطناعي غير مفعّل؛ تم التحويل تلقائيًا إلى محرّك الجهاز."
             } else null
-
-            if (isApi33Plus) {
-                usingWavCapture = true
-                activeWavFile = wavRecorder.startRecording("reading")
-            } else {
-                usingWavCapture = false
-                activeLiveSession = deviceListener.startLiveContinuousSession(scope, onLivePartial)
-                activeNote = listOfNotNull(
-                    activeNote,
-                    "أندرويد أقل من API 33: استمع محرّك الجهاز من الميكروفون مباشرةً دون ملف WAV."
-                ).joinToString(" | ")
-            }
+            activeLiveSession = deviceListener.startLiveContinuousSession(scope, onLivePartial)
             return
         }
 
-        if (isApi33Plus) {
-            usingWavCapture = true
-            activeMode = requestedMode
-            activeNote = null
-            activeWavFile = wavRecorder.startRecording("reading")
-        } else {
-            // Below API 33: cannot share mic or pass EXTRA_AUDIO_SOURCE to SpeechRecognizer
-            when (requestedMode) {
-                SpeechEngineMode.DEVICE -> {
-                    usingWavCapture = false
-                    activeMode = SpeechEngineMode.DEVICE
-                    activeNote = "أندرويد أقل من API 33: استمع محرّك الجهاز من الميكروفون مباشرةً دون ملف WAV."
-                    activeLiveSession = deviceListener.startLiveContinuousSession(scope, onLivePartial)
-                }
-                SpeechEngineMode.GEMINI -> {
-                    usingWavCapture = true
-                    activeMode = SpeechEngineMode.GEMINI
+        when (requestedMode) {
+            SpeechEngineMode.DEVICE -> {
+                usingWavCapture = false
+                activeMode = SpeechEngineMode.DEVICE
+                activeNote = null
+                activeLiveSession = deviceListener.startLiveContinuousSession(scope, onLivePartial)
+            }
+            SpeechEngineMode.GEMINI -> {
+                usingWavCapture = true
+                activeMode = SpeechEngineMode.GEMINI
+                activeNote = null
+                activeWavFile = wavRecorder.startRecording("reading")
+            }
+            SpeechEngineMode.BOTH -> {
+                usingWavCapture = true
+                if (isApi33Plus) {
+                    activeMode = SpeechEngineMode.BOTH
                     activeNote = null
-                    activeWavFile = wavRecorder.startRecording("reading")
-                }
-                SpeechEngineMode.BOTH -> {
-                    usingWavCapture = true
+                } else {
                     activeMode = SpeechEngineMode.GEMINI
                     activeNote = "أندرويد أقل من API 33: لا يمكن مشاركة الميكروفون بين المحرّكين، تم تشغيل Gemini فقط من ملف WAV."
-                    activeWavFile = wavRecorder.startRecording("reading")
                 }
+                activeWavFile = wavRecorder.startRecording("reading")
             }
         }
     }
@@ -134,8 +121,8 @@ class ReadingCoordinator(
                     )
                 }
                 SpeechEngineMode.BOTH -> {
-                    val dev = deviceListener.transcribe(wavFile)
                     val gem = geminiListener.transcribe(wavFile)
+                    val dev = deviceListener.transcribe(wavFile)
                     val useGemini = gem.primary.isNotBlank()
                     val primary = if (useGemini) gem.primary else dev.primary
                     val alts = if (useGemini) {
@@ -145,6 +132,9 @@ class ReadingCoordinator(
                     }
                     val noteParts = mutableListOf<String>()
                     activeNote?.let { noteParts.add(it) }
+                    if (dev.primary.isBlank()) {
+                        noteParts.add("محرّك الجهاز لم يُرجع نصًا من الملف المسجَّل")
+                    }
                     if (!dev.errorMessage.isNullOrBlank()) noteParts.add("الجهاز: ${dev.errorMessage}")
                     if (!gem.errorMessage.isNullOrBlank()) noteParts.add("Gemini: ${gem.errorMessage}")
                     val err = if (primary.isBlank()) {

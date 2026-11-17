@@ -1,36 +1,36 @@
 package com.example.domain.reading
 
+import com.example.domain.model.MasteryConfig
 import com.example.domain.model.ReadingAlignmentResult
 import com.example.domain.model.ReadingMetrics
 import com.example.domain.model.WordResult
 import com.example.domain.model.WordStatus
-import kotlin.math.abs
 
 fun alignReading(expected: String, heard: List<String>): List<WordResult> {
     return alignReadingDetailed(expected, heard).wordResults
 }
 
+private fun tokenizeDisplayAndNormPairs(text: String): List<Pair<String, String>> {
+    return ArabicTextUtils.tokenizeRawWords(text)
+        .map { display -> display to ArabicTextUtils.normalizeForReading(display) }
+        .filter { (_, norm) -> norm.isNotEmpty() }
+}
+
 fun alignReadingDetailed(expected: String, heard: List<String>): ReadingAlignmentResult {
-    val expectedDisplayWords = ArabicTextUtils.tokenizeRawWords(expected)
-    val expectedNorms = expectedDisplayWords.map { ArabicTextUtils.normalizeForReading(it) }
-        .filter { it.isNotEmpty() }
+    val expectedWords = tokenizeDisplayAndNormPairs(expected)
+    val primaryHeardWords = tokenizeDisplayAndNormPairs(heard.firstOrNull().orEmpty())
 
-    if (expectedDisplayWords.isEmpty()) {
-        val extras = heard.firstOrNull()?.let { ArabicTextUtils.tokenizeRawWords(it) }.orEmpty()
-        return ReadingAlignmentResult(emptyList(), extras)
+    if (expectedWords.isEmpty()) {
+        return ReadingAlignmentResult(emptyList(), primaryHeardWords.map { it.first })
     }
-
-    val primaryTranscript = heard.firstOrNull().orEmpty()
-    val primaryHeardDisplay = ArabicTextUtils.tokenizeRawWords(primaryTranscript)
-    val primaryHeardNorms = primaryHeardDisplay.map { ArabicTextUtils.normalizeForReading(it) }
 
     val alternativeTokensList = heard.drop(1).map { alt ->
-        ArabicTextUtils.tokenizeRawWords(alt).map { ArabicTextUtils.normalizeForReading(it) }
+        tokenizeDisplayAndNormPairs(alt).map { (_, norm) -> norm }
     }
 
-    // Dynamic programming word alignment between expectedNorms and primaryHeardNorms
-    val n = expectedNorms.size
-    val m = primaryHeardNorms.size
+    // Dynamic programming word alignment between expectedWords and primaryHeardWords
+    val n = expectedWords.size
+    val m = primaryHeardWords.size
     val dp = Array(n + 1) { IntArray(m + 1) }
 
     for (i in 0..n) dp[i][0] = i
@@ -38,7 +38,7 @@ fun alignReadingDetailed(expected: String, heard: List<String>): ReadingAlignmen
 
     for (i in 1..n) {
         for (j in 1..m) {
-            val matchCost = if (wordsMatchForReading(expectedNorms[i - 1], primaryHeardNorms[j - 1])) 0 else 1
+            val matchCost = if (wordsMatchForReading(expectedWords[i - 1].second, primaryHeardWords[j - 1].second)) 0 else 1
             dp[i][j] = minOf(
                 dp[i - 1][j - 1] + matchCost, // match or substitute
                 dp[i - 1][j] + 1,             // delete expected (SKIPPED)
@@ -54,7 +54,7 @@ fun alignReadingDetailed(expected: String, heard: List<String>): ReadingAlignmen
     while (i > 0 || j > 0) {
         when {
             i > 0 && j > 0 -> {
-                val matchCost = if (wordsMatchForReading(expectedNorms[i - 1], primaryHeardNorms[j - 1])) 0 else 1
+                val matchCost = if (wordsMatchForReading(expectedWords[i - 1].second, primaryHeardWords[j - 1].second)) 0 else 1
                 if (dp[i][j] == dp[i - 1][j - 1] + matchCost) {
                     alignedPairs.add((i - 1) to (j - 1))
                     i--
@@ -84,12 +84,10 @@ fun alignReadingDetailed(expected: String, heard: List<String>): ReadingAlignmen
 
     for ((expIdx, heardIdx) in alignedPairs) {
         if (expIdx != null) {
-            val expectedWord = expectedDisplayWords[expIdx]
-            val expNorm = expectedNorms[expIdx]
+            val (expectedWord, expNorm) = expectedWords[expIdx]
 
             if (heardIdx != null) {
-                val heardDisplay = primaryHeardDisplay[heardIdx]
-                val heardNorm = primaryHeardNorms[heardIdx]
+                val (heardDisplay, heardNorm) = primaryHeardWords[heardIdx]
                 val matchedPrimary = wordsMatchForReading(expNorm, heardNorm)
                 val matchedAlt = !matchedPrimary && matchesAnyAlternative(
                     expNorm = expNorm,
@@ -125,7 +123,7 @@ fun alignReadingDetailed(expected: String, heard: List<String>): ReadingAlignmen
                 )
             }
         } else if (heardIdx != null) {
-            extraWords.add(primaryHeardDisplay[heardIdx])
+            extraWords.add(primaryHeardWords[heardIdx].first)
         }
     }
 
@@ -137,7 +135,10 @@ fun alignReadingDetailed(expected: String, heard: List<String>): ReadingAlignmen
 
 private fun wordsMatchForReading(expectedNorm: String, heardNorm: String): Boolean {
     if (expectedNorm == heardNorm) return true
-    if (expectedNorm.length >= 4 && ArabicTextUtils.charEditDistance(expectedNorm, heardNorm) <= 1) {
+    if (MasteryConfig.readingFuzzyMaxDistance > 0 &&
+        expectedNorm.length >= MasteryConfig.readingFuzzyMinLength &&
+        ArabicTextUtils.charEditDistance(expectedNorm, heardNorm) <= MasteryConfig.readingFuzzyMaxDistance
+    ) {
         return true
     }
     // Lenient on trailing silent/tanween alif when pausing with sukoon (e.g., "هدفا" vs "هدف")
