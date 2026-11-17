@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "texts": {
+    "level1_goal": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a",
+        "3": "d3.m4a"
+      },
+      "cover": "cover.webp"
+    },
+    "level2_engineer": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      },
+      "cover": "cover.webp"
+    },
+    "level3_desert": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      },
+      "cover": "cover.webp"
+    }
+  }
+}

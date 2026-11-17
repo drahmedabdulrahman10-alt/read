@@ -74,14 +74,18 @@ class BundledContentTest {
     }
 
     @Test
-    fun `missing manifest asset returns null for all queries without crashing`() {
+    fun `shipped manifest resolves bundled narration and covers, unknown ids stay null`() {
+        // The APK now ships real content (AI Studio narration + covers). Missing/empty
+        // manifests are covered by the malformed-input test below.
         val context = ApplicationProvider.getApplicationContext<Context>()
         val bundled = BundledContent(context)
 
-        assertNull(bundled.sentenceAudio("level1_goal", 0))
-        assertNull(bundled.dictationAudio("level1_goal", 0))
-        assertNull(bundled.cover("level1_goal"))
-        assertNull(bundled.coverUri("level1_goal"))
+        assertEquals("content/level1_goal/s0.m4a", bundled.sentenceAudio("level1_goal", 0))
+        assertEquals("content/level1_goal/d0.m4a", bundled.dictationAudio("level1_goal", 0))
+        assertEquals("content/level3_desert/cover.webp", bundled.cover("level3_desert"))
+        assertNull(bundled.sentenceAudio("level1_goal", 99))
+        assertNull(bundled.sentenceAudio("level1_cycling", 0))
+        assertNull(bundled.cover("unknown_story"))
     }
 
     @Test
