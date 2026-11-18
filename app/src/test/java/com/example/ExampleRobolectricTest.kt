@@ -22,7 +22,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `seed repository loads 5 levels with 6 reviewed and 24 unreviewed texts`() {
+    fun `seed repository loads 5 levels with all 30 texts reviewed`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val repo = SeedRepository(context)
         val all = repo.getAllTexts()
@@ -31,8 +31,8 @@ class ExampleRobolectricTest {
         for (level in 1..5) {
             assertEquals(6, repo.getTextsForLevel(level).size)
         }
-        assertEquals(6, all.count { it.reviewed })
-        assertEquals(24, all.count { !it.reviewed })
+        assertEquals(30, all.count { it.reviewed })
+        assertEquals(0, all.count { !it.reviewed })
         assertTrue(all.all { it.questions.size == 2 && it.language == "ar" && it.direction == "rtl" })
     }
 }

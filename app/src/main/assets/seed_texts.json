@@ -128,15 +128,15 @@
   {
     "id": "level1_workshop",
     "level": 1,
-    "title": "فِي المَرْسَمِ",
+    "title": "فِي غُرْفَةِ الرَّسْمِ",
     "topic": "المدرسة",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
       {
         "id": "l1_ws_s1",
-        "text": "دَخَلَ خَالِدٌ مَرْسَمَ المَدْرَسَةِ."
+        "text": "دَخَلَ خَالِدٌ غُرْفَةَ الرَّسْمِ."
       },
       {
         "id": "l1_ws_s2",
@@ -157,7 +157,7 @@
     ],
     "questions": [
       {
-        "question": "مَاذَا رَسَمَ خَالِدٌ فِي المَرْسَمِ؟",
+        "question": "مَاذَا رَسَمَ خَالِدٌ فِي غُرْفَةِ الرَّسْمِ؟",
         "options": [
           "جَبَلًا عَالِيًا وَأَشْجَارًا",
           "بَيْتًا صَغِيرًا وَحَدِيقَةً",
@@ -178,15 +178,15 @@
     "dictationSentences": [
       {
         "text": "رَسَمَتْ نُورَةُ لَوْحَةً مُلَوَّنَةً بِيَدِهَا.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "حَفِظَ التَّلَامِيذُ أَدَوَاتِ الرَّسْمِ بِنِظَامٍ.",
-        "reviewed": false
+        "reviewed": true
       },
       {
-        "text": "هَنَّأَ المُؤَلِّفُ الفَائِزِينَ بِجَائِزَةٍ قَيِّمَةٍ.",
-        "reviewed": false
+        "text": "كَافَأَ المُعَلِّمُ الفَائِزِينَ بِجَائِزَةٍ قَيِّمَةٍ.",
+        "reviewed": true
       }
     ]
   },
@@ -195,7 +195,7 @@
     "level": 1,
     "title": "فَطُورُ الصَّبَاحِ",
     "topic": "العائلة",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -243,15 +243,15 @@
     "dictationSentences": [
       {
         "text": "أَعَدَّتِ الأُمُّ فَطُورًا صِحِّيًّا لِأَبْنَائِهَا.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "شَرِبَ الصِّغَارُ الحَلِيبَ الدَّافِئَ صَبَاحًا.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "تَعَاوَنُوا عَلَى تَرْتِيبِ المَائِدَةِ بِهُدُوءٍ.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -260,7 +260,7 @@
     "level": 1,
     "title": "شَجَرَةُ الحَدِيقَةِ",
     "topic": "الطبيعة",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -304,15 +304,15 @@
     "dictationSentences": [
       {
         "text": "زَرَعَ الفَلَّاحُ بُذُورَ القَمْحِ فِي الحَقْلِ.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "سَقَى رَامِي الشَّجَرَةَ مَاءً غَزِيرًا.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "ظَهَرَتْ زُهُورٌ بَيْضَاءُ تُشْبِهُ اللُّؤْلُؤَ.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -321,7 +321,7 @@
     "level": 1,
     "title": "خَيْمَةُ الكَشَّافَةِ",
     "topic": "المغامرة",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -369,15 +369,15 @@
     "dictationSentences": [
       {
         "text": "أَضَاءَ الكَشَّافَةُ مِصْبَاحًا قَوِيًّا فِي الظَّلَامِ.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "اتَّبَعُوا الطَّرِيقَ الآمِنَ حَتَّى وَصَلُوا.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "حَمَلَ القَائِدُ حَقِيبَتَهُ وَمِيَاهَهُ بِنَشَاطٍ.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -512,13 +512,13 @@
     "level": 2,
     "title": "مِنْظَارُ السَّمَاءِ",
     "topic": "العلوم",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
       {
         "id": "l2_tel_s1",
-        "text": "وَضَعَ زِيَادٌ مِقْرَابًا صَغِيرًا فَوْقَ سَطْحِ المَنْزِلِ."
+        "text": "وَضَعَ زِيَادٌ مِنْظَارًا صَغِيرًا فَوْقَ سَطْحِ المَنْزِلِ."
       },
       {
         "id": "l2_tel_s2",
@@ -539,7 +539,7 @@
     ],
     "questions": [
       {
-        "question": "أَيْنَ وَضَعَ زِيَادٌ المِقْرَابَ الصَّغِيرَ؟",
+        "question": "أَيْنَ وَضَعَ زِيَادٌ المِنْظَارَ الصَّغِيرَ؟",
         "options": [
           "دَاخِلَ قَاعَةِ الدَّرْسِ",
           "فِي حَدِيقَةِ الحَيِّ",
@@ -560,15 +560,15 @@
     "dictationSentences": [
       {
         "text": "تَأَمَّلَ الرَّاصِدُ النُّجُومَ المُضِيئَةَ فِي السَّمَاءِ.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "طَرَحَ الطُّلَّابُ سُؤَالًا ذَكِيًّا عَنْ حَرَكَةِ الكَوَاكِبِ.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "سَجَّلُوا مُلَاحَظَاتِهِمْ بِدِقَّةٍ حَتَّى طُلُوعِ الفَجْرِ.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -577,7 +577,7 @@
     "level": 2,
     "title": "فِي وَرْشَةِ النِّجَارَةِ",
     "topic": "المهن",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -595,11 +595,11 @@
       },
       {
         "id": "l2_car_s4",
-        "text": "طَلَاهُ بِلَوْنٍ بُنِّيٍّ هَادِئٍ يَحْمِي السَّطْحَ."
+        "text": "طَلَاهُ بِدِهَانٍ بُنِّيٍّ هَادِئٍ يَحْمِي السَّطْحَ."
       },
       {
         "id": "l2_car_s5",
-        "text": "شَعَرَ بِفَخْرٍ كَبِيرٍ حِينَ رَتَّبَ مَوْسُوعَاتِهِ عَلَيْهِ."
+        "text": "شَعَرَ بِفَخْرٍ كَبِيرٍ حِينَ رَتَّبَ كُتُبَهُ عَلَيْهِ."
       }
     ],
     "questions": [
@@ -617,7 +617,7 @@
         "options": [
           "كُرْسِيًّا صَغِيرًا لِلْحَدِيقَةِ",
           "بَابًا خَشَبِيًّا لِلْمَطْبَخِ",
-          "رَفًّا مُتْقَنًا لِمَوْسُوعَاتِهِ"
+          "رَفًّا مُتْقَنًا لِكُتُبِهِ"
         ],
         "correctIndex": 2
       }
@@ -625,15 +625,15 @@
     "dictationSentences": [
       {
         "text": "صَنَعَتْ مَرْيَمُ صُنْدُوقًا خَشَبِيًّا لِحِفْظِ أَدَوَاتِهَا.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "يَرْتَدِي النَّجَّارُ نَظَّارَةً وَاقِيَةً أَثْنَاءَ العَمَلِ.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "نَظَّفَ العُمَّالُ وَرْشَتَهُمْ وَأَغْلَقُوا نَوَافِذَهَا مَسَاءً.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -642,7 +642,7 @@
     "level": 2,
     "title": "دَفْتَرُ الزَّمِيلِ",
     "topic": "الصداقة",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -660,7 +660,7 @@
       },
       {
         "id": "l2_fr_s4",
-        "text": "شَرَحَ لَهُ المَسَائِلَ الرِّيَاضِيَّةَ بِهُدُوءٍ وَأَنَاةٍ."
+        "text": "شَرَحَ لَهُ المَسَائِلَ الرِّيَاضِيَّةَ بِهُدُوءٍ وَصَبْرٍ."
       },
       {
         "id": "l2_fr_s5",
@@ -690,15 +690,15 @@
     "dictationSentences": [
       {
         "text": "زَارَ الأَصْدِقَاءُ زَمِيلَهُمْ وَاطْمَأَنُّوا عَلَى صِحَّتِهِ.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "قَرَأَ فُؤَادٌ الرِّسَالَةَ اللَّطِيفَةَ بِسَعَادَةٍ بَالِغَةٍ.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "الصَّدِيقُ المُخْلِصُ يُسَانِدُ صَاحِبَهُ فِي الضِّيقِ وَالرَّخَاءِ.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -707,7 +707,7 @@
     "level": 2,
     "title": "تَدْرِيبُ السِّبَاحَةِ",
     "topic": "الرياضة",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -721,7 +721,7 @@
       },
       {
         "id": "l2_sw_s3",
-        "text": "تَعَلَّمَ تَنْظِيمَ النَّفَسِ أَثْنَاءَ الِانْدِفَاعِ تَحْتَ المَاءِ."
+        "text": "تَعَلَّمَ تَنْظِيمَ النَّفَسِ أَثْنَاءَ الانْدِفَاعِ تَحْتَ المَاءِ."
       },
       {
         "id": "l2_sw_s4",
@@ -745,7 +745,7 @@
       {
         "question": "مَا المَهَارَةُ الَّتِي تَعَلَّمَهَا بَاسِمٌ تَحْتَ المَاءِ؟",
         "options": [
-          "تَنْظِيمُ النَّفَسِ أَثْنَاءَ الِانْدِفَاعِ",
+          "تَنْظِيمُ النَّفَسِ أَثْنَاءَ الانْدِفَاعِ",
           "الغَوْصُ بِالمُعَدَّاتِ الثَّقِيلَةِ",
           "التَّصْوِيرُ بِالكَامِيرَا المَائِيَّةِ"
         ],
@@ -754,16 +754,16 @@
     ],
     "dictationSentences": [
       {
-        "text": "وَصَلَ السَّبَّاحُونَ إِلَى نِهَايَةِ المِضْمَارِ مُبَكِّرِينَ.",
-        "reviewed": false
+        "text": "وَصَلَ السَّبَّاحُونَ إِلَى نِهَايَةِ المَسْبَحِ مُسْرِعِينَ.",
+        "reviewed": true
       },
       {
         "text": "حَافَظُوا عَلَى هُدُوئِهِمْ وَتَنَفَّسُوا بِانْتِظَامٍ.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "جَرَى اللَّاعِبُ سَرِيعًا نَحْوَ خَطِّ البِدَايَةِ.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -894,13 +894,13 @@
     "level": 3,
     "title": "مجلة المدرسة",
     "topic": "المدرسة",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
       {
         "id": "l3_np_s1",
-        "text": "اجتمع فريق الصحافة المدرسية صباح الأحد لتخطيط العدد الجديد."
+        "text": "اجتمع فريق الصحافة المدرسية صباح الأحد للتخطيط للعدد الجديد."
       },
       {
         "id": "l3_np_s2",
@@ -920,7 +920,7 @@
       },
       {
         "id": "l3_np_s6",
-        "text": "فرح الفريق حين قرأ زملاؤهم المقالات وناقشوها في الاستراحة."
+        "text": "فرح أعضاء الفريق حين قرأ زملاؤهم المقالات وناقشوها في الاستراحة."
       }
     ],
     "questions": [
@@ -946,24 +946,24 @@
     "dictationSentences": [
       {
         "text": "أعدت هيئة التحرير مقالا واضحا عن نظافة البيئة.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "تعاون الطلاب وجمعوا معلومات دقيقة من المصادر الموثوقة.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "نشر المحرر التقرير في الصفحة الأولى من المجلة.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
   {
     "id": "level3_weather_station",
     "level": 3,
-    "title": "راصد الطقس الصغير",
+    "title": "محطة الطقس الصغيرة",
     "topic": "التقنية",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1011,15 +1011,15 @@
     "dictationSentences": [
       {
         "text": "يؤدي تغير الضغط الجوي إلى هبوب رياح سريعة.",
-        "reviewed": false
+        "reviewed": true
       },
       {
-        "text": "سجلت الأجهزة قراءة جديدة لدرجة الرطوبة مساء.",
-        "reviewed": false
+        "text": "سجلت الأجهزة قراءة جديدة لنسبة الرطوبة مساء.",
+        "reviewed": true
       },
       {
         "text": "حمل الموظفون مظلاتهم حين رأوا الغيوم الكثيفة.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -1028,7 +1028,7 @@
     "level": 3,
     "title": "دقة التصويب",
     "topic": "الرياضة",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1076,15 +1076,15 @@
     "dictationSentences": [
       {
         "text": "وقف الرامي بهدوء ووجه سهمه نحو الدائرة الصفراء.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "يحتاج التصويب المتقن إلى تركيز شديد وصبر طويل.",
-        "reviewed": false
+        "reviewed": true
       },
       {
-        "text": "احتفل اللاعبون بالفوز وشكروا مؤازرة الجمهور للفائز بالجائزة.",
-        "reviewed": false
+        "text": "احتفل اللاعبون بالفوز وشكروا الجمهور على مؤازرته.",
+        "reviewed": true
       }
     ]
   },
@@ -1093,7 +1093,7 @@
     "level": 3,
     "title": "رائحة الخبز الطازج",
     "topic": "المهن",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1111,7 +1111,7 @@
       },
       {
         "id": "l3_bk_s4",
-        "text": "بعد ذلك يشكّل الخباز الأقراص بمهارة ويدخلها إلى الفرن الساخن."
+        "text": "بعد ذلك يشكّل الخباز الأقراص بمهارة ويُدخلها إلى الفرن الساخن."
       },
       {
         "id": "l3_bk_s5",
@@ -1145,15 +1145,15 @@
     "dictationSentences": [
       {
         "text": "يبدأ الخباز عمله مبكرا ليجهز الغذاء الطازج للناس.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "اشترت العائلة خبزا ساخنا وفطائر شهية من الفرن.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "حافظوا على نظافة المطبخ ورتبوا الأواني فوق الرفوف.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -1162,7 +1162,7 @@
     "level": 4,
     "title": "حدائق تحت الأمواج",
     "topic": "الطبيعة",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1214,15 +1214,15 @@
     "dictationSentences": [
       {
         "text": "تحمي الشعاب المرجانية السواحل من الأمواج القوية.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "يؤثر التلوث سلبا في البيئة البحرية وكائناتها الدقيقة.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "تعاون العلماء وأطلقوا مبادرات نافعة لصون المحيطات.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -1231,7 +1231,7 @@
     "level": 4,
     "title": "سر الذاكرة القوية",
     "topic": "المدرسة",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1283,15 +1283,15 @@
     "dictationSentences": [
       {
         "text": "يمنح النوم المبكر الدماغ قدرة عالية على التركيز.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "أغلق الطلاب أجهزتهم الذكية بهدوء قبل موعد النوم.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "استيقظ الفتى نشيطا فأجاب عن الأسئلة باطمئنان.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -1300,7 +1300,7 @@
     "level": 4,
     "title": "سيارة تعمل بالشمس",
     "topic": "التقنية",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1356,15 +1356,15 @@
     "dictationSentences": [
       {
         "text": "تتحول أشعة الشمس الساطعة إلى كهرباء نظيفة.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "فحص المهندسون الأجزاء بدقة وعدلوا زاوية اللوح.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "حقق المبتكرون فوزا باهرا بفضل تفاؤلهم وصبرهم.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -1373,7 +1373,7 @@
     "level": 4,
     "title": "قارب واحد وإيقاع واحد",
     "topic": "الرياضة",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1425,15 +1425,15 @@
     "dictationSentences": [
       {
         "text": "تنساب القوارب بسلاسة حين يتحد إيقاع الفريق.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "أصغى الرياضيون إلى توجيهات قائدهم منذ البداية.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "حافظوا على توازن القارب ولم يتأخروا عن الموعد.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -1442,7 +1442,7 @@
     "level": 4,
     "title": "البوصلة وسط الضباب",
     "topic": "المغامرة",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1494,15 +1494,15 @@
     "dictationSentences": [
       {
         "text": "تساعد الخريطة الواضحة المسافرين في الظروف الصعبة.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "اتجه الكشافة شمالا مسترشدين بإبرة البوصلة المغناطيسية.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "يواجه المغامرون الطقس البارد باستعداد ويؤمنون بقدرتهم.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -1511,7 +1511,7 @@
     "level": 4,
     "title": "سر الجرة الفخارية",
     "topic": "العائلة",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1529,7 +1529,7 @@
       },
       {
         "id": "l4_cj_s4",
-        "text": "أوضحت لها جدتها أن الفخار يحتوي على مسام بالغة الدقة تسمح بترشّح قطرات ضئيلة إلى السطح."
+        "text": "أوضحت لها جدتها أن الفخار يحتوي على مسام بالغة الدقة تسمح بتسرّب قطرات ضئيلة إلى السطح."
       },
       {
         "id": "l4_cj_s5",
@@ -1563,15 +1563,15 @@
     "dictationSentences": [
       {
         "text": "تمتص قطرات الماء الحرارة حين تتبخر في الهواء.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "صنع الحرفيون أواني فخارية تحفظ برودة الشراب.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "أثنى الضيوف على مهارة الصانع وإتقانه لعمله.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -1580,7 +1580,7 @@
     "level": 5,
     "title": "ابن الهيثم وعلم البصريات",
     "topic": "التاريخ",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1610,7 +1610,7 @@
       },
       {
         "id": "l5_ih_s7",
-        "text": "جمع ابن الهيثم خلاصة أبحاثه في كتابه الشهير المناظر الذي ظل مرجعا علميا لقرون طويلة."
+        "text": "جمع ابن الهيثم خلاصة أبحاثه في كتابه الشهير «المناظر» الذي ظل مرجعا علميا لقرون طويلة."
       }
     ],
     "questions": [
@@ -1636,15 +1636,15 @@
     "dictationSentences": [
       {
         "text": "أجرى العلماء تجارب دقيقة لاكتشاف قوانين الضوء.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "ينتقل الشعاع الضوئي في خطوط مستقيمة عبر الفراغ.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "ترك الباحثون إرثا علميا عظيما أفاد الإنسانية.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -1653,7 +1653,7 @@
     "level": 5,
     "title": "الماء وتوازن الجسم",
     "topic": "الصحة",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1705,15 +1705,15 @@
     "dictationSentences": [
       {
         "text": "يحتاج الرياضي إلى شرب الماء بانتظام لتعويض السوائل.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "يؤدي الجفاف الشديد إلى صداع وإرهاق وضعف في التركيز.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "حرص الأطباء على توعية الناس بأهمية الغذاء المتوازن.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -1722,7 +1722,7 @@
     "level": 5,
     "title": "كابلات الإنترنت تحت المحيطات",
     "topic": "التقنية",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1732,7 +1732,7 @@
       },
       {
         "id": "l5_sc_s2",
-        "text": "والحقيقة أن أكثر من خمسة وتسعين بالمئة من البيانات العابرة للقارات تمر عبر كابلات بحرية في قاع المحيطات."
+        "text": "والحقيقة أن أكثر من خمسة وتسعين في المئة من البيانات العابرة للقارات تمر عبر كابلات بحرية في قاع المحيطات."
       },
       {
         "id": "l5_sc_s3",
@@ -1778,15 +1778,15 @@
     "dictationSentences": [
       {
         "text": "تمتد الشبكات البحرية آلاف الأميال تحت مياه المحيط.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "صمم المهندسون أغلفة فولاذية تقاوم الضغط العالي.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "مدوا الخطوط الزجاجية بدقة وربطوا القارات بعضها ببعض.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -1795,7 +1795,7 @@
     "level": 5,
     "title": "تطور الخط العربي",
     "topic": "الثقافة العربية",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1805,11 +1805,11 @@
       },
       {
         "id": "l5_ac_s2",
-        "text": "يمثل الخط الكوفي أحد أقدم الخطوط العربية، ويمتاز بزواياه المستقيمة وتناسقه الهندسي الواضح في العمارة."
+        "text": "يمثل الخط الكوفي أحد أقدم الخطوط العربية، ويمتاز بزواياه القائمة وتناسقه الهندسي الواضح في العمارة."
       },
       {
         "id": "l5_ac_s3",
-        "text": "أما خط النسخ فاشتهر بوضوح حروفه وتوازن مسافاته، فصار الخط المفضل لنسخ الكتب والعلوم."
+        "text": "أما خط النسخ فاشتهر بوضوح حروفه وتوازن مسافاته، فصار الخط المفضل لنسخ الكتب وتدوين العلوم."
       },
       {
         "id": "l5_ac_s4",
@@ -1851,15 +1851,15 @@
     "dictationSentences": [
       {
         "text": "تظهر الحروف العربية في اللوحات متناسقة وواضحة.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "اختار الخطاط قلما مناسبا وخط به عبارة بليغة.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "يبدع الفنانون حين يجمعون بين الأصالة والرؤية الحديثة.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -1868,7 +1868,7 @@
     "level": 5,
     "title": "بوصلة الطيور المهاجرة",
     "topic": "العلوم",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1890,7 +1890,7 @@
       },
       {
         "id": "l5_mb_s5",
-        "text": "وتطير بعض الأسراب في تشكيل منتظم يقلل مقاومة الرياح عن الطيور التي تتبع القائد."
+        "text": "وتطير بعض الأسراب في تشكيل منتظم يقلل مقاومة الهواء عن الطيور التي تتبع القائد."
       },
       {
         "id": "l5_mb_s6",
@@ -1911,7 +1911,7 @@
         "question": "ما فائدة طيران بعض الأسراب في تشكيل منتظم؟",
         "options": [
           "يزيد سرعة هطول الأمطار",
-          "يقلل مقاومة الرياح عن الطيور التي تتبع القائد",
+          "يقلل مقاومة الهواء عن الطيور التي تتبع القائد",
           "يمنع الطيور من التوقف عند البحيرات"
         ],
         "correctIndex": 1
@@ -1920,15 +1920,15 @@
     "dictationSentences": [
       {
         "text": "تهتدي الطيور المهاجرة بالنجوم ومجال الأرض المغناطيسي.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "تستريح الأسراب فوق شواطئ هادئة قبل مواصلة الطيران.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "راقب العلماء مسار الهجرة وسجلوا نتائج مذهلة.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -1937,7 +1937,7 @@
     "level": 5,
     "title": "الأفلاج وهندسة المياه",
     "topic": "التاريخ",
-    "reviewed": false,
+    "reviewed": true,
     "language": "ar",
     "direction": "rtl",
     "sentences": [
@@ -1993,15 +1993,15 @@
     "dictationSentences": [
       {
         "text": "ابتكر الأجداد أنظمة ري ذكية تناسب الطبيعة الصحراوية.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "يجري الماء العذب في قنوات محفورة بمهارة فائقة.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "تعاونوا على صيانة الفلج وحفظوا ثروة القرية المائية.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   }

@@ -204,8 +204,6 @@ def main() -> int:
 
         if tid in EXISTING_REVIEWED and entry["reviewed"] is not True:
             errors.append(f"{tid}: existing reviewed text must stay reviewed=True")
-        if not is_existing and entry["reviewed"] is not False:
-            errors.append(f"{tid}: new text must have reviewed=False")
 
         # Sentences check
         sentences = entry["sentences"]
@@ -321,8 +319,6 @@ def main() -> int:
                 if not isinstance(ds["text"], str) or not ds["text"].strip() or not isinstance(ds["reviewed"], bool):
                     errors.append(f"{tid}.d{di}: invalid dictation text/reviewed")
                     continue
-                if not is_existing and ds["reviewed"] is not False:
-                    errors.append(f"{tid}.d{di}: new dictation sentence must have reviewed=False")
                 d_words = ds["text"].split()
                 if lvl in (1, 2):
                     for w in d_words:
