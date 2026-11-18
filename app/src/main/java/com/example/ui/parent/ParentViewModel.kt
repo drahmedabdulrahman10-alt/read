@@ -1,5 +1,6 @@
 package com.example.ui.parent
 
+import android.content.Context
 import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -14,15 +15,19 @@ import com.example.data.local.db.ReadingSessionSummaryEntity
 import com.example.data.local.db.WordBankEntity
 import com.example.data.local.prefs.AppSettings
 import com.example.data.local.prefs.SettingsDataStore
+import com.example.data.reminder.ReminderNotificationHelper
+import com.example.data.reminder.ReminderScheduler
 import com.example.domain.model.DictationCategory
 import com.example.domain.model.DictationMode
 import com.example.domain.model.GeminiModelsConfig
+import com.example.domain.model.PracticeDay
 import com.example.domain.model.SpeechEngineMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -39,12 +44,14 @@ data class ParentUiState(
     val settings: AppSettings = AppSettings(),
     val currentReadingLevel: Int = 1,
     val currentDictationLevel: Int = 1,
+    val last7Days: List<DayPracticeUi> = emptyList(),
     val last14Days: List<DayPracticeUi> = emptyList(),
     val readingSummaries: List<ReadingSessionSummaryEntity> = emptyList(),
     val categoryBreakdowns: List<CategoryBreakdownItem> = emptyList(),
     val wordBank: List<WordBankEntity> = emptyList(),
     val totalOverrides: Int = 0,
     val isApi33Plus: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+    val notificationPermissionDenied: Boolean = false,
     val statusMessage: String? = null,
     val isTestingConnection: Boolean = false,
     val connectionTestResults: List<ModelConnectionResult> = emptyList(),
@@ -55,6 +62,7 @@ data class ParentUiState(
 )
 
 class ParentViewModel(
+    private val appContext: Context,
     private val repository: AppRepository,
     private val settingsDataStore: SettingsDataStore,
     private val aiProvider: AiProvider
@@ -63,6 +71,7 @@ class ParentViewModel(
     private val isUnlocked = MutableStateFlow(false)
     private val pinError = MutableStateFlow<String?>(null)
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val notificationPermissionDenied = MutableStateFlow(false)
     private val connectionTestState = MutableStateFlow(ConnectionTestBundle())
     private val smartSummaryState = MutableStateFlow(SmartSummaryBundle())
 
@@ -89,9 +98,11 @@ class ParentViewModel(
     private val auxFlows = combine(
         connectionTestState,
         smartSummaryState,
-        aiProvider.resolvedModels
-    ) { connTest, smartSummary, resolved ->
-        Triple(connTest, smartSummary, resolved)
+        aiProvider.resolvedModels,
+        repository.observeLast7DaysPractice(),
+        notificationPermissionDenied
+    ) { connTest, smartSummary, resolved, days7, notifDenied ->
+        AuxBundle(connTest, smartSummary, resolved, days7, notifDenied)
     }
 
     val uiState: StateFlow<ParentUiState> = combine(
@@ -99,7 +110,10 @@ class ParentViewModel(
         dataFlows,
         repository.observeProgressMap(),
         auxFlows
-    ) { core, data, progressMap, (connTest, smartSummary, resolvedMap) ->
+    ) { core, data, progressMap, aux ->
+        val connTest = aux.connTest
+        val smartSummary = aux.smartSummary
+        val resolvedMap = aux.resolvedMap
         val readingLevel = core.unlockedLevels.maxOrNull() ?: 1
         val dictLevel = repository.allTexts
             .filter { text ->
@@ -129,11 +143,13 @@ class ParentViewModel(
             settings = core.settings,
             currentReadingLevel = readingLevel,
             currentDictationLevel = dictLevel,
+            last7Days = aux.last7Days,
             last14Days = data.days,
             readingSummaries = data.summaries,
             categoryBreakdowns = groupedMistakes,
             wordBank = data.bank,
             totalOverrides = data.overrides,
+            notificationPermissionDenied = aux.notifDenied,
             statusMessage = core.msg,
             isTestingConnection = connTest.isTesting,
             connectionTestResults = connTest.results,
@@ -341,9 +357,86 @@ class ParentViewModel(
         }
     }
 
+    fun setDailyGoalMinutes(minutes: Int) {
+        viewModelScope.launch {
+            settingsDataStore.setDailyGoalMinutes(minutes)
+        }
+    }
+
+    fun togglePracticeDay(day: PracticeDay) {
+        viewModelScope.launch {
+            val current = settingsDataStore.settingsFlow.first().practiceDays
+            val updated = if (day in current) current - day else current + day
+            settingsDataStore.setPracticeDays(updated)
+            ReminderScheduler.scheduleOrCancel(appContext, settingsDataStore.settingsFlow.first())
+        }
+    }
+
+    fun setReminderEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            if (enabled) {
+                notificationPermissionDenied.value = false
+            }
+            settingsDataStore.setReminderEnabled(enabled)
+            ReminderScheduler.scheduleOrCancel(appContext, settingsDataStore.settingsFlow.first())
+        }
+    }
+
+    fun onNotificationPermissionDenied() {
+        notificationPermissionDenied.value = true
+        viewModelScope.launch {
+            settingsDataStore.setReminderEnabled(false)
+            ReminderScheduler.scheduleOrCancel(appContext, settingsDataStore.settingsFlow.first())
+        }
+    }
+
+    fun clearNotificationPermissionDenied() {
+        notificationPermissionDenied.value = false
+    }
+
+    fun setReminderTime(hour: Int, minute: Int) {
+        viewModelScope.launch {
+            settingsDataStore.setReminderTime(hour, minute)
+            ReminderScheduler.scheduleOrCancel(appContext, settingsDataStore.settingsFlow.first())
+        }
+    }
+
+    fun sendTestReminder() {
+        viewModelScope.launch {
+            val settings = settingsDataStore.settingsFlow.first()
+            if (!ReminderNotificationHelper.hasNotificationPermission(appContext)) {
+                notificationPermissionDenied.value = true
+                return@launch
+            }
+            val todayMinutes = repository.getTodayMinutesSnapshot()
+            if (todayMinutes >= settings.dailyGoalMinutes) {
+                statusMessage.value = "تحقّق الهدف اليومي بالفعل اليوم ($todayMinutes من ${settings.dailyGoalMinutes} د)، لذلك لا يظهر التذكير التلقائي عند اكتمال الهدف."
+            } else {
+                val shown = ReminderNotificationHelper.showDailyReminderNotification(
+                    context = appContext,
+                    todayMinutes = todayMinutes,
+                    dailyGoalMinutes = settings.dailyGoalMinutes
+                )
+                statusMessage.value = if (shown) {
+                    "أُرسل إشعار التذكير التجريبي الآن — يمكنك سحب شريط الإشعارات والضغط عليه."
+                } else {
+                    "تعذّر عرض الإشعار؛ تحقّق من تفعيل إشعارات التطبيق في النظام."
+                }
+            }
+        }
+    }
+
     fun clearStatusMessage() {
         statusMessage.value = null
     }
+
+    private data class AuxBundle(
+        val connTest: ConnectionTestBundle,
+        val smartSummary: SmartSummaryBundle,
+        val resolvedMap: Map<String, ResolvedModelUsage>,
+        val last7Days: List<DayPracticeUi>,
+        val notifDenied: Boolean
+    )
 
     private data class CoreBundle(
         val unlocked: Boolean,
@@ -373,13 +466,19 @@ class ParentViewModel(
     )
 
     class Factory(
+        private val context: Context,
         private val repository: AppRepository,
         private val settingsDataStore: SettingsDataStore,
         private val aiProvider: AiProvider
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return ParentViewModel(repository, settingsDataStore, aiProvider) as T
+            return ParentViewModel(
+                appContext = context.applicationContext,
+                repository = repository,
+                settingsDataStore = settingsDataStore,
+                aiProvider = aiProvider
+            ) as T
         }
     }
 }

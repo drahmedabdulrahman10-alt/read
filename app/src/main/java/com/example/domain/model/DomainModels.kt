@@ -1,17 +1,64 @@
 package com.example.domain.model
 
 import com.squareup.moshi.JsonClass
+import java.util.Calendar
 
 object MasteryConfig {
     const val PASS_ACCURACY_THRESHOLD = 0.90f
     const val REQUIRED_QUESTIONS_ANSWERED = 2
     const val DAILY_GOAL_MINUTES = 10
+    val DAILY_GOAL_CHOICES = listOf(5, 10, 15, 20, 30)
+    const val DEFAULT_REMINDER_HOUR = 17
+    const val DEFAULT_REMINDER_MINUTE = 0
+    const val MAX_PRACTICE_IDLE_GAP_MS = 120_000L
     const val MAX_RE_READINGS = 3
     const val MIN_TEXT_SIZE_SP = 24f
     const val DEFAULT_TEXT_SIZE_SP = 26f
     const val MAX_TEXT_SIZE_SP = 36f
     var readingFuzzyMinLength: Int = 4
     var readingFuzzyMaxDistance: Int = 1
+}
+
+enum class PracticeDay(
+    val calendarDayOfWeek: Int,
+    val labelAr: String,
+    val shortLabelAr: String
+) {
+    SATURDAY(Calendar.SATURDAY, "السبت", "سبت"),
+    SUNDAY(Calendar.SUNDAY, "الأحد", "أحد"),
+    MONDAY(Calendar.MONDAY, "الاثنين", "اثنين"),
+    TUESDAY(Calendar.TUESDAY, "الثلاثاء", "ثلاثاء"),
+    WEDNESDAY(Calendar.WEDNESDAY, "الأربعاء", "أربعاء"),
+    THURSDAY(Calendar.THURSDAY, "الخميس", "خميس"),
+    FRIDAY(Calendar.FRIDAY, "الجمعة", "جمعة");
+
+    companion object {
+        val ALL_DAYS: Set<PracticeDay> = entries.toSet()
+
+        fun fromCalendarDayOfWeek(calendarDay: Int): PracticeDay {
+            return entries.firstOrNull { it.calendarDayOfWeek == calendarDay } ?: SATURDAY
+        }
+
+        fun toCsv(days: Set<PracticeDay>): String {
+            return entries.filter { it in days }.joinToString(",") { it.name }
+        }
+
+        fun fromCsvOrDefault(csv: String?): Set<PracticeDay> {
+            if (csv == null) return ALL_DAYS
+            if (csv.isBlank()) return emptySet()
+            return csv.split(",")
+                .mapNotNull { token ->
+                    val trimmed = token.trim()
+                    entries.firstOrNull { it.name == trimmed }
+                }
+                .toSet()
+        }
+    }
+}
+
+enum class PracticeSessionType {
+    READING,
+    DICTATION
 }
 
 @JsonClass(generateAdapter = true)

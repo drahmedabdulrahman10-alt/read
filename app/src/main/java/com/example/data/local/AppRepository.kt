@@ -13,18 +13,27 @@ import com.example.domain.model.DictationCategory
 import com.example.domain.model.DictationInputMethod
 import com.example.domain.model.DictationMode
 import com.example.domain.model.MasteryConfig
+import com.example.domain.model.PracticeDay
+import com.example.domain.model.PracticeSessionType
 import com.example.domain.model.SpeechEngineMode
 import com.example.domain.model.StoryText
 import com.example.domain.model.WordResult
 import com.example.domain.model.WordStatus
+import com.example.domain.practice.PracticeGoalLogic
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -61,6 +70,8 @@ data class LabExportPayload(
 data class DayPracticeUi(
     val dateIso: String,
     val shortLabel: String,
+    val dayLabelAr: String = "",
+    val dayOfWeek: PracticeDay = PracticeDay.SATURDAY,
     val minutes: Float
 )
 
@@ -72,6 +83,8 @@ class AppRepository(
 ) {
     private val wordResultListType = Types.newParameterizedType(List::class.java, WordResult::class.java)
     private val stringListType = Types.newParameterizedType(List::class.java, String::class.java)
+    private val practiceWriteMutex = Mutex()
+    private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val allTexts: List<StoryText> get() = seedRepository.getAllTexts()
 
@@ -98,25 +111,40 @@ class AppRepository(
 
     fun observeTodayMinutes(): Flow<Int> = db.dailyPracticeDao().observeLast14Days().map { list ->
         val today = todayIso()
-        val seconds = list.firstOrNull { it.dateIso == today }?.secondsPractised ?: 0
-        seconds / 60
+        val entity = list.firstOrNull { it.dateIso == today }
+        val seconds = entity?.let { PracticeGoalLogic.effectiveSecondsForEntity(it) } ?: 0
+        PracticeGoalLogic.secondsToWholeMinutes(seconds)
     }
 
+    fun observeDailyMinutesMap(): Flow<Map<String, Int>> =
+        db.dailyPracticeDao().observeAll().map { rows ->
+            PracticeGoalLogic.aggregateDailyMinutes(rows)
+        }
+
+    fun observeLast7DaysPractice(): Flow<List<DayPracticeUi>> =
+        observeRecentDaysPractice(daysCount = 7)
+
     fun observeLast14DaysPractice(): Flow<List<DayPracticeUi>> =
+        observeRecentDaysPractice(daysCount = 14)
+
+    private fun observeRecentDaysPractice(daysCount: Int): Flow<List<DayPracticeUi>> =
         db.dailyPracticeDao().observeLast14Days().map { rows ->
             val byDate = rows.associateBy { it.dateIso }
             val sdfIso = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            val sdfShort = SimpleDateFormat("d/M", Locale("ar"))
+            val sdfShort = SimpleDateFormat("d/M", Locale.forLanguageTag("ar"))
             val cal = Calendar.getInstance()
-            cal.add(Calendar.DAY_OF_YEAR, -13)
-            (0 until 14).map {
+            cal.add(Calendar.DAY_OF_YEAR, -(daysCount - 1))
+            (0 until daysCount).map {
                 val iso = sdfIso.format(cal.time)
                 val shortLabel = sdfShort.format(cal.time)
-                val seconds = byDate[iso]?.secondsPractised ?: 0
+                val practiceDay = PracticeDay.fromCalendarDayOfWeek(cal.get(Calendar.DAY_OF_WEEK))
+                val seconds = byDate[iso]?.let { PracticeGoalLogic.effectiveSecondsForEntity(it) } ?: 0
                 cal.add(Calendar.DAY_OF_YEAR, 1)
                 DayPracticeUi(
                     dateIso = iso,
                     shortLabel = shortLabel,
+                    dayLabelAr = practiceDay.shortLabelAr,
+                    dayOfWeek = practiceDay,
                     minutes = seconds / 60f
                 )
             }
@@ -139,12 +167,48 @@ class AppRepository(
     fun observeLabAttempts(): Flow<List<ReadingAttemptLogEntity>> =
         db.readingAttemptLogDao().observeAll()
 
-    suspend fun addPracticeSeconds(seconds: Int) {
+    suspend fun getTodayMinutesSnapshot(): Int {
+        val existing = db.dailyPracticeDao().getByDate(todayIso()) ?: return 0
+        return PracticeGoalLogic.secondsToWholeMinutes(
+            PracticeGoalLogic.effectiveSecondsForEntity(existing)
+        )
+    }
+
+    fun recordPracticeSecondsAsync(
+        seconds: Int,
+        sessionType: PracticeSessionType
+    ) {
         if (seconds <= 0) return
-        val today = todayIso()
-        val existing = db.dailyPracticeDao().getByDate(today)
-        val total = (existing?.secondsPractised ?: 0) + seconds
-        db.dailyPracticeDao().upsert(DailyPracticeEntity(dateIso = today, secondsPractised = total))
+        persistenceScope.launch {
+            addPracticeSeconds(seconds = seconds, sessionType = sessionType)
+        }
+    }
+
+    suspend fun addPracticeSeconds(
+        seconds: Int,
+        sessionType: PracticeSessionType? = null,
+        dateIsoOverride: String? = null
+    ) {
+        if (seconds <= 0) return
+        practiceWriteMutex.withLock {
+            val targetDate = dateIsoOverride ?: todayIso()
+            val existing = db.dailyPracticeDao().getByDate(targetDate)
+            val baseTotal = existing?.let { PracticeGoalLogic.effectiveSecondsForEntity(it) } ?: 0
+            val newTotal = baseTotal + seconds
+            val newReading = (existing?.readingSeconds ?: 0) +
+                if (sessionType == PracticeSessionType.READING) seconds else 0
+            val newDictation = (existing?.dictationSeconds ?: 0) +
+                if (sessionType == PracticeSessionType.DICTATION) seconds else 0
+            db.dailyPracticeDao().upsert(
+                DailyPracticeEntity(
+                    dateIso = targetDate,
+                    secondsPractised = newTotal,
+                    readingSeconds = newReading,
+                    dictationSeconds = newDictation,
+                    lastUpdatedMillis = System.currentTimeMillis()
+                )
+            )
+        }
     }
 
     suspend fun logReadingAttempt(
@@ -472,6 +536,8 @@ class AppRepository(
             }
         }.trim()
     }
+
+    fun currentDateIso(): String = todayIso()
 
     private fun todayIso(): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())

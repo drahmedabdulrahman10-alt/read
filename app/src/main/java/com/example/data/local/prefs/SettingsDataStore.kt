@@ -6,10 +6,12 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.MasteryConfig
+import com.example.domain.model.PracticeDay
 import com.example.domain.model.SpeechEngineMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -26,10 +28,17 @@ data class AppSettings(
     val engineMode: SpeechEngineMode = SpeechEngineMode.DEVICE,
     val storyTextSizeSp: Float = MasteryConfig.DEFAULT_TEXT_SIZE_SP,
     val isPinSet: Boolean = false,
-    val modelsConfig: GeminiModelsConfig = GeminiModelsConfig()
+    val modelsConfig: GeminiModelsConfig = GeminiModelsConfig(),
+    val dailyGoalMinutes: Int = MasteryConfig.DAILY_GOAL_MINUTES,
+    val practiceDays: Set<PracticeDay> = PracticeDay.ALL_DAYS,
+    val reminderEnabled: Boolean = false,
+    val reminderHour: Int = MasteryConfig.DEFAULT_REMINDER_HOUR,
+    val reminderMinute: Int = MasteryConfig.DEFAULT_REMINDER_MINUTE
 )
 
-class SettingsDataStore(private val context: Context) {
+class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
+    constructor(context: Context) : this(context.appDataStore)
+
     private object Keys {
         val AI_ENABLED = booleanPreferencesKey("ai_enabled")
         val ENCRYPTED_API_KEY = stringPreferencesKey("encrypted_api_key")
@@ -45,9 +54,14 @@ class SettingsDataStore(private val context: Context) {
         val MODEL_IMAGE = stringPreferencesKey("model_image")
         val MODEL_TTS = stringPreferencesKey("model_tts")
         val TTS_VOICE = stringPreferencesKey("tts_voice")
+        val DAILY_GOAL_MINUTES = intPreferencesKey("daily_goal_minutes")
+        val PRACTICE_DAYS_CSV = stringPreferencesKey("practice_days_csv")
+        val REMINDER_ENABLED = booleanPreferencesKey("reminder_enabled")
+        val REMINDER_HOUR = intPreferencesKey("reminder_hour")
+        val REMINDER_MINUTE = intPreferencesKey("reminder_minute")
     }
 
-    val settingsFlow: Flow<AppSettings> = context.appDataStore.data.map { prefs ->
+    val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
         val defaults = GeminiModelsConfig()
         val encryptedKey = prefs[Keys.ENCRYPTED_API_KEY].orEmpty()
         val hasKey = encryptedKey.isNotBlank()
@@ -56,6 +70,13 @@ class SettingsDataStore(private val context: Context) {
         val engineMode = storedEngineName
             ?.let { name -> SpeechEngineMode.entries.firstOrNull { it.name == name } }
             ?: defaultMode
+
+        val rawGoal = prefs[Keys.DAILY_GOAL_MINUTES] ?: MasteryConfig.DAILY_GOAL_MINUTES
+        val goalMinutes = if (rawGoal in MasteryConfig.DAILY_GOAL_CHOICES) {
+            rawGoal
+        } else {
+            MasteryConfig.DAILY_GOAL_MINUTES
+        }
 
         AppSettings(
             aiEnabled = if (hasKey) (prefs[Keys.AI_ENABLED] ?: true) else false,
@@ -80,12 +101,17 @@ class SettingsDataStore(private val context: Context) {
                     ?: defaults.ttsModel,
                 ttsVoice = prefs[Keys.TTS_VOICE]?.takeIf { it.isNotBlank() }
                     ?: defaults.ttsVoice
-            )
+            ),
+            dailyGoalMinutes = goalMinutes,
+            practiceDays = PracticeDay.fromCsvOrDefault(prefs[Keys.PRACTICE_DAYS_CSV]),
+            reminderEnabled = prefs[Keys.REMINDER_ENABLED] ?: false,
+            reminderHour = (prefs[Keys.REMINDER_HOUR] ?: MasteryConfig.DEFAULT_REMINDER_HOUR).coerceIn(0, 23),
+            reminderMinute = (prefs[Keys.REMINDER_MINUTE] ?: MasteryConfig.DEFAULT_REMINDER_MINUTE).coerceIn(0, 59)
         )
     }
 
     suspend fun getDecryptedApiKey(): String {
-        val prefs = context.appDataStore.data.first()
+        val prefs = dataStore.data.first()
         val encrypted = prefs[Keys.ENCRYPTED_API_KEY].orEmpty()
         return KeystoreCrypto.decrypt(encrypted)
     }
@@ -93,7 +119,7 @@ class SettingsDataStore(private val context: Context) {
     suspend fun setApiKey(rawApiKey: String) {
         val trimmed = rawApiKey.trim()
         val encrypted = if (trimmed.isEmpty()) "" else KeystoreCrypto.encrypt(trimmed)
-        context.appDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.ENCRYPTED_API_KEY] = encrypted
             if (trimmed.isEmpty()) {
                 prefs[Keys.AI_ENABLED] = false
@@ -104,7 +130,7 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun activateAiAndBothMode() {
-        context.appDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.AI_ENABLED] = true
             prefs[Keys.ENGINE_MODE] = SpeechEngineMode.BOTH.name
             prefs[Keys.AI_HINT_DISMISSED] = true
@@ -112,7 +138,7 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun setAiEnabled(enabled: Boolean) {
-        context.appDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.AI_ENABLED] = enabled
             if (enabled && prefs[Keys.ENGINE_MODE] == null) {
                 prefs[Keys.ENGINE_MODE] = SpeechEngineMode.BOTH.name
@@ -121,29 +147,29 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun setOfflineArabicUnsupported(unsupported: Boolean) {
-        context.appDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.OFFLINE_ARABIC_UNSUPPORTED] = unsupported
         }
     }
 
     suspend fun getOfflineArabicUnsupported(): Boolean {
-        return context.appDataStore.data.first()[Keys.OFFLINE_ARABIC_UNSUPPORTED] ?: false
+        return dataStore.data.first()[Keys.OFFLINE_ARABIC_UNSUPPORTED] ?: false
     }
 
     suspend fun dismissTtsNotice() {
-        context.appDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.TTS_NOTICE_DISMISSED] = true
         }
     }
 
     suspend fun setEngineMode(mode: SpeechEngineMode) {
-        context.appDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.ENGINE_MODE] = mode.name
         }
     }
 
     suspend fun setStoryTextSizeSp(sizeSp: Float) {
-        context.appDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.STORY_TEXT_SIZE_SP] = sizeSp.coerceIn(
                 MasteryConfig.MIN_TEXT_SIZE_SP,
                 MasteryConfig.MAX_TEXT_SIZE_SP
@@ -153,7 +179,7 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setModelsConfig(config: GeminiModelsConfig) {
         val defaults = GeminiModelsConfig()
-        context.appDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.MODEL_TRANSCRIPTION] = config.transcriptionModel.trim().ifBlank { defaults.transcriptionModel }
             prefs[Keys.MODEL_COACH] = config.coachModel.trim().ifBlank { defaults.coachModel }
             prefs[Keys.MODEL_VISION] = config.visionModel.trim().ifBlank { defaults.visionModel }
@@ -164,20 +190,50 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun dismissAiHint() {
-        context.appDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.AI_HINT_DISMISSED] = true
         }
     }
 
     suspend fun setParentPin(pin: String) {
-        context.appDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.PARENT_PIN_HASH] = KeystoreCrypto.hashPin(pin)
         }
     }
 
     suspend fun verifyParentPin(pin: String): Boolean {
-        val prefs = context.appDataStore.data.first()
+        val prefs = dataStore.data.first()
         val storedHash = prefs[Keys.PARENT_PIN_HASH] ?: return false
         return storedHash == KeystoreCrypto.hashPin(pin)
+    }
+
+    suspend fun setDailyGoalMinutes(minutes: Int) {
+        val valid = if (minutes in MasteryConfig.DAILY_GOAL_CHOICES) {
+            minutes
+        } else {
+            MasteryConfig.DAILY_GOAL_MINUTES
+        }
+        dataStore.edit { prefs ->
+            prefs[Keys.DAILY_GOAL_MINUTES] = valid
+        }
+    }
+
+    suspend fun setPracticeDays(days: Set<PracticeDay>) {
+        dataStore.edit { prefs ->
+            prefs[Keys.PRACTICE_DAYS_CSV] = PracticeDay.toCsv(days)
+        }
+    }
+
+    suspend fun setReminderEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.REMINDER_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setReminderTime(hour: Int, minute: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.REMINDER_HOUR] = hour.coerceIn(0, 23)
+            prefs[Keys.REMINDER_MINUTE] = minute.coerceIn(0, 59)
+        }
     }
 }

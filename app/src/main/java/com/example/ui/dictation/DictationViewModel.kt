@@ -19,7 +19,9 @@ import com.example.domain.model.DictationInputMethod
 import com.example.domain.model.DictationMode
 import com.example.domain.model.DictationResult
 import com.example.domain.model.DictationSentenceItem
+import com.example.domain.model.PracticeSessionType
 import com.example.domain.model.StoryText
+import com.example.domain.practice.PracticeSessionAccumulator
 import com.example.domain.reading.ArabicTextUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -95,9 +97,35 @@ class DictationViewModel(
     )
     val uiState: StateFlow<DictationUiState> = _uiState.asStateFlow()
 
-    private val sessionStartedAt = System.currentTimeMillis()
-    private var practiceLogged = false
+    private val practiceAccumulator = PracticeSessionAccumulator()
     private val hasExplicitDictationSentences: Boolean
+
+    fun onSessionResumed(nowMs: Long = System.currentTimeMillis()) {
+        practiceAccumulator.onResume(nowMs)
+    }
+
+    fun onSessionUserActivity(nowMs: Long = System.currentTimeMillis()) {
+        val sec = practiceAccumulator.onUserActivity(nowMs)
+        if (sec > 0) {
+            repository.recordPracticeSecondsAsync(sec, PracticeSessionType.DICTATION)
+        }
+    }
+
+    fun onSessionTick(nowMs: Long = System.currentTimeMillis()) {
+        val state = _uiState.value
+        val activeMedia = !state.speakingWord.isNullOrBlank() || state.isLoadingSuggestions
+        val sec = practiceAccumulator.onTick(nowMs, isMediaOrMicActive = activeMedia)
+        if (sec > 0) {
+            repository.recordPracticeSecondsAsync(sec, PracticeSessionType.DICTATION)
+        }
+    }
+
+    fun onSessionPaused(nowMs: Long = System.currentTimeMillis()) {
+        val sec = practiceAccumulator.onPause(nowMs)
+        if (sec > 0) {
+            repository.recordPracticeSecondsAsync(sec, PracticeSessionType.DICTATION)
+        }
+    }
 
     init {
         val story = repository.getTextById(textId)
@@ -158,6 +186,7 @@ class DictationViewModel(
     }
 
     fun updateTypedText(text: String) {
+        onSessionUserActivity()
         _uiState.update { it.copy(typedText = text) }
     }
 
@@ -302,7 +331,6 @@ class DictationViewModel(
 
     private suspend fun finishScreenSession(items: List<LoggedDictationItem>) {
         repository.recordDictationModePassed(textId, mode)
-        logPracticeTimeOnce()
         _uiState.update {
             it.copy(
                 checkedItems = items,
@@ -438,16 +466,7 @@ class DictationViewModel(
     fun finishPaperSession() {
         viewModelScope.launch {
             repository.recordDictationModePassed(textId, mode)
-            logPracticeTimeOnce()
             _uiState.update { it.copy(isSessionFinished = true) }
-        }
-    }
-
-    private suspend fun logPracticeTimeOnce() {
-        if (!practiceLogged) {
-            practiceLogged = true
-            val sec = ((System.currentTimeMillis() - sessionStartedAt) / 1000L).toInt().coerceAtLeast(30)
-            repository.addPracticeSeconds(sec)
         }
     }
 
@@ -475,6 +494,7 @@ class DictationViewModel(
     }
 
     override fun onCleared() {
+        onSessionPaused()
         super.onCleared()
         wordSpeaker.stop()
     }

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.Timer
@@ -29,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -54,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -66,8 +69,11 @@ import com.example.data.local.db.TextProgressEntity
 import com.example.domain.model.DictationInputMethod
 import com.example.domain.model.DictationMode
 import com.example.domain.model.StoryText
+import com.example.domain.practice.PracticeGoalLogic
 import com.example.ui.components.UnreviewedBadge
 import com.example.ui.components.formatPercentAr
+import com.example.ui.theme.CalmAmber
+import com.example.ui.theme.CalmAmberContainer
 import com.example.ui.theme.CalmGreen
 import com.example.ui.theme.CalmGreenContainer
 import com.example.ui.theme.DeepNavy
@@ -143,7 +149,8 @@ fun HomeScreen(
                 item {
                     DailyGoalBanner(
                         todayMinutes = state.todayMinutes,
-                        goalMinutes = state.dailyGoalMinutes
+                        goalMinutes = state.dailyGoalMinutes,
+                        streakDays = state.streakDays
                     )
                 }
 
@@ -234,61 +241,161 @@ private fun OptionalAiCard(
 }
 
 @Composable
-private fun DailyGoalBanner(todayMinutes: Int, goalMinutes: Int) {
-    val progress = (todayMinutes.toFloat() / goalMinutes.coerceAtLeast(1)).coerceIn(0f, 1f)
+private fun DailyGoalBanner(
+    todayMinutes: Int,
+    goalMinutes: Int,
+    streakDays: Int
+) {
+    val effectiveGoal = goalMinutes.coerceAtLeast(1)
+    val goalMet = todayMinutes >= effectiveGoal
+    val progress = (todayMinutes.toFloat() / effectiveGoal).coerceIn(0f, 1f)
+    val accentColor = if (goalMet) CalmGreen else LearnerBlue
+
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_daily_goal_card"),
         colors = CardDefaults.cardColors(containerColor = WarmSurface),
-        border = BorderStroke(1.dp, WarmBorder)
+        border = BorderStroke(1.dp, if (goalMet) CalmGreen.copy(alpha = 0.45f) else WarmBorder)
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Box(
+                    modifier = Modifier.size(56.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Timer,
-                        contentDescription = null,
-                        tint = LearnerBlue
+                    CircularProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .size(56.dp)
+                            .testTag("home_daily_goal_ring"),
+                        color = accentColor,
+                        trackColor = WarmSurfaceVariant,
+                        strokeWidth = 5.5.dp,
+                        strokeCap = StrokeCap.Round
                     )
-                    Text(
-                        text = "الهدف اليومي: $goalMinutes دقائق",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = DeepNavy
-                    )
+                    if (goalMet) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = "تحقق الهدف اليومي",
+                            tint = CalmGreen,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Timer,
+                            contentDescription = null,
+                            tint = LearnerBlue,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "اليوم: $todayMinutes من $effectiveGoal دقيقة",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DeepNavy,
+                            modifier = Modifier.testTag("home_daily_goal_text")
+                        )
+                    }
+
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(8.dp)),
+                        color = accentColor,
+                        trackColor = WarmSurfaceVariant
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            color = if (streakDays > 0) CalmAmberContainer else WarmSurfaceVariant,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (streakDays > 0) CalmAmber.copy(alpha = 0.35f) else WarmBorder
+                            ),
+                            modifier = Modifier.testTag("home_streak_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.LocalFireDepartment,
+                                    contentDescription = null,
+                                    tint = if (streakDays > 0) CalmAmber else MutedNavy,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = PracticeGoalLogic.formatStreakLabelAr(streakDays),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (streakDays > 0) CalmAmber else MutedNavy,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (goalMet) {
+                Surface(
+                    color = CalmGreenContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_goal_met_message")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = CalmGreen,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "أحسنت! أتممت هدف اليوم بثبات — استمرارك يصنع فرقًا حقيقيًا.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CalmGreen,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            } else {
                 Text(
-                    text = "$todayMinutes / $goalMinutes د",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (todayMinutes >= goalMinutes) CalmGreen else LearnerBlue
+                    text = "بضع دقائق مركّزة كل يوم تصنع فرقًا واضحًا.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MutedNavy
                 )
             }
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(8.dp)),
-                color = if (todayMinutes >= goalMinutes) CalmGreen else LearnerBlue,
-                trackColor = WarmSurfaceVariant
-            )
-            Text(
-                text = if (todayMinutes >= goalMinutes) {
-                    "أتممت هدف اليوم بهدوء وثبات."
-                } else {
-                    "بضع دقائق مركّزة كل يوم تصنع فرقًا واضحًا."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MutedNavy
-            )
         }
     }
 }

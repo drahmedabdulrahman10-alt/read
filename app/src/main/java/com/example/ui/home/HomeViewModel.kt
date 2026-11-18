@@ -11,6 +11,7 @@ import com.example.domain.model.DictationMode
 import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.MasteryConfig
 import com.example.domain.model.StoryText
+import com.example.domain.practice.PracticeGoalLogic
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +32,7 @@ data class HomeUiState(
     val unlockedLevels: Set<Int> = setOf(1),
     val todayMinutes: Int = 0,
     val dailyGoalMinutes: Int = MasteryConfig.DAILY_GOAL_MINUTES,
+    val streakDays: Int = 0,
     val showOptionalAiCard: Boolean = false,
     val imageModel: String = GeminiModelsConfig().imageModel,
     val selectedTabByLevel: Map<Int, LevelTab> = emptyMap()
@@ -59,11 +61,19 @@ class HomeViewModel(
     val uiState: StateFlow<HomeUiState> = combine(
         repository.observeProgressMap(),
         repository.observeUnlockedLevels(),
-        repository.observeTodayMinutes(),
+        repository.observeDailyMinutesMap(),
         selectedTabs,
         settingsDataStore.settingsFlow
-    ) { progressMap, unlockedLevels, todayMinutes, tabs, settings ->
+    ) { progressMap, unlockedLevels, dailyMinutesMap, tabs, settings ->
         val grouped = repository.allTexts.groupBy { it.level }
+        val todayIso = repository.currentDateIso()
+        val todayMinutes = dailyMinutesMap[todayIso] ?: 0
+        val streak = PracticeGoalLogic.calculatePracticeStreak(
+            todayIso = todayIso,
+            minutesByDate = dailyMinutesMap,
+            goalMinutes = settings.dailyGoalMinutes,
+            practiceDays = settings.practiceDays
+        )
         HomeUiState(
             levels = allLevels,
             textsByLevel = grouped,
@@ -71,6 +81,8 @@ class HomeViewModel(
             bundledCoverUris = bundledCoversById,
             unlockedLevels = unlockedLevels,
             todayMinutes = todayMinutes,
+            dailyGoalMinutes = settings.dailyGoalMinutes,
+            streakDays = streak,
             showOptionalAiCard = (!settings.hasApiKey || !settings.aiEnabled) && !settings.aiHintDismissed,
             imageModel = settings.modelsConfig.imageModel,
             selectedTabByLevel = tabs

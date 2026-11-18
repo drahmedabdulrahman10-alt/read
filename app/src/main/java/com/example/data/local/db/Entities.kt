@@ -1,5 +1,6 @@
 package com.example.data.local.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -69,5 +70,8 @@ data class WordBankEntity(
 @Entity(tableName = "daily_practice")
 data class DailyPracticeEntity(
     @PrimaryKey val dateIso: String,
-    val secondsPractised: Int = 0
+    val secondsPractised: Int = 0,
+    @ColumnInfo(defaultValue = "0") val readingSeconds: Int = 0,
+    @ColumnInfo(defaultValue = "0") val dictationSeconds: Int = 0,
+    @ColumnInfo(defaultValue = "0") val lastUpdatedMillis: Long = 0L
 )

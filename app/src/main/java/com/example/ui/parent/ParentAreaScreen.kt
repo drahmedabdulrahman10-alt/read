@@ -1,10 +1,19 @@
 package com.example.ui.parent
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentPaste
@@ -27,6 +37,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -37,6 +48,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,9 +63,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,17 +77,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.reminder.ReminderNotificationHelper
 import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.MasteryConfig
+import com.example.domain.model.PracticeDay
 import com.example.domain.model.SpeechEngineMode
+import com.example.domain.practice.PracticeGoalLogic
 import com.example.ui.components.BarDatum
+import com.example.ui.components.Last7DaysGoalBarChart
 import com.example.ui.components.SimpleBarChart
 import com.example.ui.theme.CalmAmber
 import com.example.ui.theme.CalmAmberContainer
@@ -219,6 +247,13 @@ fun ParentAreaScreen(
                             ParentSettingsContent(
                                 state = state,
                                 highlightAiOnboarding = openAiSetup,
+                                onSelectDailyGoal = { viewModel.setDailyGoalMinutes(it) },
+                                onTogglePracticeDay = { viewModel.togglePracticeDay(it) },
+                                onToggleReminder = { viewModel.setReminderEnabled(it) },
+                                onNotificationPermissionDenied = { viewModel.onNotificationPermissionDenied() },
+                                onClearNotificationPermissionDenied = { viewModel.clearNotificationPermissionDenied() },
+                                onSelectReminderTime = { h, m -> viewModel.setReminderTime(h, m) },
+                                onSendTestReminder = { viewModel.sendTestReminder() },
                                 onToggleAi = { viewModel.setAiEnabled(it) },
                                 onActivateAiOnboarding = { key, cfg ->
                                     viewModel.activateAiOnboarding(key, cfg)
@@ -437,16 +472,10 @@ private fun ParentOverviewContent(
         }
     }
 
-    SimpleBarChart(
-        title = "دقائق التدريب (آخر 14 يومًا)",
-        data = state.last14Days.map { d ->
-            BarDatum(
-                label = d.shortLabel,
-                value = d.minutes,
-                valueLabel = if (d.minutes >= 1f) "${d.minutes.roundToInt()}" else "",
-                color = if (d.minutes >= MasteryConfig.DAILY_GOAL_MINUTES) CalmGreen else LearnerBlue
-            )
-        }
+    Last7DaysGoalBarChart(
+        days = state.last7Days,
+        goalMinutes = state.settings.dailyGoalMinutes,
+        practiceDays = state.settings.practiceDays
     )
 
     val recentReadings = state.readingSummaries.takeLast(8)
@@ -623,6 +652,13 @@ private fun StatSummaryCard(
 private fun ParentSettingsContent(
     state: ParentUiState,
     highlightAiOnboarding: Boolean,
+    onSelectDailyGoal: (Int) -> Unit,
+    onTogglePracticeDay: (PracticeDay) -> Unit,
+    onToggleReminder: (Boolean) -> Unit,
+    onNotificationPermissionDenied: () -> Unit,
+    onClearNotificationPermissionDenied: () -> Unit,
+    onSelectReminderTime: (Int, Int) -> Unit,
+    onSendTestReminder: () -> Unit,
     onToggleAi: (Boolean) -> Unit,
     onActivateAiOnboarding: (String, GeminiModelsConfig) -> Unit,
     onSaveApiKey: (String) -> Unit,
@@ -653,6 +689,17 @@ private fun ParentSettingsContent(
         imageModel = imageModel,
         ttsModel = ttsModel,
         ttsVoice = ttsVoice
+    )
+
+    DailyGoalAndReminderSection(
+        state = state,
+        onSelectDailyGoal = onSelectDailyGoal,
+        onTogglePracticeDay = onTogglePracticeDay,
+        onToggleReminder = onToggleReminder,
+        onNotificationPermissionDenied = onNotificationPermissionDenied,
+        onClearNotificationPermissionDenied = onClearNotificationPermissionDenied,
+        onSelectReminderTime = onSelectReminderTime,
+        onSendTestReminder = onSendTestReminder
     )
 
     // AI Onboarding & Key
@@ -1108,6 +1155,299 @@ private fun ParentSettingsContent(
             },
             dismissButton = {
                 TextButton(onClick = { showResetDialog = false }) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun DailyGoalAndReminderSection(
+    state: ParentUiState,
+    onSelectDailyGoal: (Int) -> Unit,
+    onTogglePracticeDay: (PracticeDay) -> Unit,
+    onToggleReminder: (Boolean) -> Unit,
+    onNotificationPermissionDenied: () -> Unit,
+    onClearNotificationPermissionDenied: () -> Unit,
+    onSelectReminderTime: (Int, Int) -> Unit,
+    onSendTestReminder: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val settings = state.settings
+    var showTimePickerDialog by remember { mutableStateOf(false) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted && NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            onClearNotificationPermissionDenied()
+            onToggleReminder(true)
+        } else {
+            onNotificationPermissionDenied()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                ReminderNotificationHelper.hasNotificationPermission(context)
+            ) {
+                onClearNotificationPermissionDenied()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("daily_goal_reminder_card"),
+        colors = CardDefaults.cardColors(containerColor = WarmSurface),
+        border = BorderStroke(1.dp, WarmBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "الهدف اليومي والتذكير",
+                style = MaterialTheme.typography.titleMedium,
+                color = DeepNavy,
+                fontWeight = FontWeight.Bold
+            )
+
+            // 1. Daily goal choices (5, 10, 15, 20, 30; default 10)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "الهدف اليومي بالدقائق",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = DeepNavy
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MasteryConfig.DAILY_GOAL_CHOICES.forEach { minutesChoice ->
+                        val selected = settings.dailyGoalMinutes == minutesChoice
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectDailyGoal(minutesChoice) },
+                            label = { Text("$minutesChoice د") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = LearnerBlueContainer,
+                                selectedLabelColor = LearnerBlue
+                            ),
+                            modifier = Modifier.testTag("goal_chip_$minutesChoice")
+                        )
+                    }
+                }
+            }
+
+            // 2. Practice days of the week (Sat..Fri, Arabic names, default all 7)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "أيام التدريب في الأسبوع",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = DeepNavy
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PracticeDay.entries.forEach { day ->
+                        val selected = day in settings.practiceDays
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onTogglePracticeDay(day) },
+                            label = { Text(day.labelAr) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = LearnerBlueContainer,
+                                selectedLabelColor = LearnerBlue
+                            ),
+                            modifier = Modifier.testTag("practice_day_chip_${day.name}")
+                        )
+                    }
+                }
+                if (settings.practiceDays.isEmpty()) {
+                    Text(
+                        text = "لم يُحدَّد أي يوم للتدريب حاليًا؛ اختر يومًا واحدًا على الأقل لتفعيل التذكيرات.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CalmAmber
+                    )
+                } else {
+                    Text(
+                        text = "أيام الراحة غير المحدّدة لا تقطع سلسلة الانتظام لدى الطالب.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MutedNavy
+                    )
+                }
+            }
+
+            // 3. Reminder toggle + TimePicker (default 17:00)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "تذكير يومي بوقت القراءة",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = DeepNavy
+                    )
+                    Text(
+                        text = "يُرسَل في الأيام المحدّدة فقط إذا لم يكتمل الهدف اليومي بعد.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MutedNavy
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = settings.reminderEnabled,
+                    onCheckedChange = { wantEnabled ->
+                        if (!wantEnabled) {
+                            onToggleReminder(false)
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted && NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+                                onClearNotificationPermissionDenied()
+                                onToggleReminder(true)
+                            } else if (!granted) {
+                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                onNotificationPermissionDenied()
+                            }
+                        } else {
+                            if (NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+                                onClearNotificationPermissionDenied()
+                                onToggleReminder(true)
+                            } else {
+                                onNotificationPermissionDenied()
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("reminder_switch")
+                )
+            }
+
+            if (state.notificationPermissionDenied) {
+                Surface(
+                    color = CorrectionRedContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, CorrectionRed.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("notification_permission_denied_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "تم رفض إذن الإشعارات. لا يمكن إرسال التذكير اليومي إلا بعد السماح بالإشعارات من إعدادات الجهاز.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CorrectionRed
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val notifIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                } else {
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                        data = android.net.Uri.parse("package:${context.packageName}")
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                }
+                                runCatching { context.startActivity(notifIntent) }
+                            },
+                            modifier = Modifier.testTag("open_notification_settings_button")
+                        ) {
+                            Text("فتح إعدادات الإشعارات")
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { showTimePickerDialog = true },
+                    modifier = Modifier.testTag("reminder_time_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AccessTime,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "وقت التذكير: ${PracticeGoalLogic.formatTime24h(settings.reminderHour, settings.reminderMinute)}"
+                    )
+                }
+
+                if (settings.reminderEnabled) {
+                    TextButton(
+                        onClick = onSendTestReminder,
+                        modifier = Modifier.testTag("send_test_reminder_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsActive,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("تجربة التذكير الآن")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showTimePickerDialog) {
+        val pickerState = rememberTimePickerState(
+            initialHour = settings.reminderHour,
+            initialMinute = settings.reminderMinute,
+            is24Hour = true
+        )
+        AlertDialog(
+            onDismissRequest = { showTimePickerDialog = false },
+            title = { Text("اختيار وقت التذكير") },
+            text = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        TimePicker(state = pickerState)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSelectReminderTime(pickerState.hour, pickerState.minute)
+                        showTimePickerDialog = false
+                    },
+                    modifier = Modifier.testTag("confirm_reminder_time_button")
+                ) {
+                    Text("حفظ الوقت")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTimePickerDialog = false }) {
                     Text("إلغاء")
                 }
             }

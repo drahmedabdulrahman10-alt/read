@@ -20,10 +20,12 @@ import com.example.data.speech.TtsEngine
 import com.example.data.speech.WavRecorder
 import com.example.data.speech.WordSpeaker
 import com.example.domain.model.MasteryConfig
+import com.example.domain.model.PracticeSessionType
 import com.example.domain.model.SpeechEngineMode
 import com.example.domain.model.StoryText
 import com.example.domain.model.WordResult
 import com.example.domain.model.WordStatus
+import com.example.domain.practice.PracticeSessionAccumulator
 import com.example.domain.reading.ArabicTextUtils
 import com.example.domain.reading.alignReadingDetailed
 import com.example.domain.reading.computeReadingMetrics
@@ -132,10 +134,40 @@ class ReadingViewModel(
     private val _uiState = MutableStateFlow(ReadingUiState())
     val uiState: StateFlow<ReadingUiState> = _uiState.asStateFlow()
 
-    private val sessionStartedAt = System.currentTimeMillis()
-    private var practiceLogged = false
+    private val practiceAccumulator = PracticeSessionAccumulator()
     private var modelPlaybackJob: Job? = null
     private val feedbackJobs = mutableMapOf<String, Job>()
+
+    fun onSessionResumed(nowMs: Long = System.currentTimeMillis()) {
+        practiceAccumulator.onResume(nowMs)
+    }
+
+    fun onSessionUserActivity(nowMs: Long = System.currentTimeMillis()) {
+        val sec = practiceAccumulator.onUserActivity(nowMs)
+        if (sec > 0) {
+            repository.recordPracticeSecondsAsync(sec, PracticeSessionType.READING)
+        }
+    }
+
+    fun onSessionTick(nowMs: Long = System.currentTimeMillis()) {
+        val state = _uiState.value
+        val activeMediaOrMic = state.isPlayingModel ||
+            state.isListening ||
+            state.isRetryingWrongWords ||
+            state.isTranscribing ||
+            !state.speakingWord.isNullOrBlank()
+        val sec = practiceAccumulator.onTick(nowMs, isMediaOrMicActive = activeMediaOrMic)
+        if (sec > 0) {
+            repository.recordPracticeSecondsAsync(sec, PracticeSessionType.READING)
+        }
+    }
+
+    fun onSessionPaused(nowMs: Long = System.currentTimeMillis()) {
+        val sec = practiceAccumulator.onPause(nowMs)
+        if (sec > 0) {
+            repository.recordPracticeSecondsAsync(sec, PracticeSessionType.READING)
+        }
+    }
 
     init {
         val story = repository.getTextById(textId)
@@ -1030,13 +1062,6 @@ class ReadingViewModel(
             .filter { it.status != WordStatus.CORRECT && !it.wasOverridden }
 
         viewModelScope.launch {
-            if (!practiceLogged) {
-                practiceLogged = true
-                val elapsedSec = ((System.currentTimeMillis() - sessionStartedAt) / 1000L)
-                    .toInt()
-                    .coerceAtLeast(30)
-                repository.addPracticeSeconds(elapsedSec)
-            }
             wrongWords.forEach { w ->
                 repository.addWordToBank(
                     word = w.expectedWord,
@@ -1130,6 +1155,7 @@ class ReadingViewModel(
     }
 
     override fun onCleared() {
+        onSessionPaused()
         super.onCleared()
         stopPlayback()
         readingCoordinator.cancelCapture()

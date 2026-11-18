@@ -139,6 +139,7 @@ fun AppNavHost(container: AppContainer) {
             val openAiSetup = backStackEntry.arguments?.getBoolean("aiSetup") ?: false
             val vm: ParentViewModel = viewModel(
                 factory = ParentViewModel.Factory(
+                    context = context,
                     repository = container.repository,
                     settingsDataStore = container.settingsDataStore,
                     aiProvider = container.aiProvider

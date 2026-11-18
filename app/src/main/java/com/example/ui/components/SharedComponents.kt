@@ -29,6 +29,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +44,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -44,15 +54,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
+import com.example.data.local.DayPracticeUi
+import com.example.domain.model.PracticeDay
 import com.example.ui.theme.CalmAmber
 import com.example.ui.theme.CalmAmberContainer
+import com.example.ui.theme.CalmGreen
+import com.example.ui.theme.CalmGreenContainer
 import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.LearnerBlue
 import com.example.ui.theme.LearnerBlueContainer
 import com.example.ui.theme.MutedNavy
 import com.example.ui.theme.WarmBorder
 import com.example.ui.theme.WarmSurfaceVariant
+import kotlinx.coroutines.delay
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -338,4 +356,236 @@ fun TtsArabicNoticeCard(
 fun formatPercentAr(ratio: Float): String {
     val pct = (ratio * 100f).roundToInt().coerceIn(0, 100)
     return "$pct%"
+}
+
+@Composable
+fun PracticeSessionLifecycleTracker(
+    onResume: () -> Unit,
+    onPause: () -> Unit,
+    onTick: () -> Unit,
+    tickIntervalMs: Long = 5_000L
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentOnResume by rememberUpdatedState(onResume)
+    val currentOnPause by rememberUpdatedState(onPause)
+    val currentOnTick by rememberUpdatedState(onTick)
+    var isResumed by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isResumed = true
+                    currentOnResume()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    isResumed = false
+                    currentOnPause()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            isResumed = true
+            currentOnResume()
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (isResumed) {
+                isResumed = false
+                currentOnPause()
+            }
+        }
+    }
+
+    LaunchedEffect(isResumed, tickIntervalMs) {
+        while (isResumed) {
+            delay(tickIntervalMs)
+            if (isResumed) {
+                currentOnTick()
+            }
+        }
+    }
+}
+
+fun Modifier.observePracticeTouchActivity(
+    onActivity: () -> Unit
+): Modifier = pointerInput(Unit) {
+    var lastReportedMs = 0L
+    awaitPointerEventScope {
+        while (true) {
+            awaitPointerEvent(PointerEventPass.Initial)
+            val now = System.currentTimeMillis()
+            if (now - lastReportedMs >= 1_000L) {
+                lastReportedMs = now
+                onActivity()
+            }
+        }
+    }
+}
+
+@Composable
+fun Last7DaysGoalBarChart(
+    days: List<DayPracticeUi>,
+    goalMinutes: Int,
+    practiceDays: Set<PracticeDay>,
+    modifier: Modifier = Modifier
+) {
+    val effectiveGoal = goalMinutes.coerceAtLeast(1)
+    val metCount = days.count { it.minutes.roundToInt() >= effectiveGoal }
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("parent_last_7_days_goal_chart"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, WarmBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "دقائق التدريب مقابل الهدف (آخر 7 أيام)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = DeepNavy
+                    )
+                    Text(
+                        text = "الهدف اليومي: $effectiveGoal دقيقة · تحقّق في $metCount من ${days.size.coerceAtLeast(7)} أيام",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MutedNavy
+                    )
+                }
+            }
+
+            if (days.isEmpty()) {
+                Text(
+                    text = "لا توجد بيانات مسجّلة بعد.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MutedNavy,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                val maxObserved = days.maxOfOrNull { it.minutes } ?: 0f
+                val ceiling = maxOf(effectiveGoal * 1.25f, maxObserved, 1f)
+                val goalRatio = (effectiveGoal / ceiling).coerceIn(0f, 1f)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(156.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    days.forEach { day ->
+                        val minsInt = day.minutes.roundToInt()
+                        val metGoal = minsInt >= effectiveGoal
+                        val isScheduledDay = day.dayOfWeek in practiceDays
+                        val ratio = (day.minutes / ceiling).coerceIn(0f, 1f)
+                        val barColor = when {
+                            metGoal -> CalmGreen
+                            day.minutes > 0f -> LearnerBlue
+                            else -> WarmBorder
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Bottom
+                        ) {
+                            Text(
+                                text = "$minsInt/$effectiveGoal",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (metGoal) CalmGreen else DeepNavy,
+                                fontWeight = if (metGoal) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.72f)
+                                    .weight(1f)
+                            ) {
+                                // Track
+                                drawRoundRect(
+                                    color = WarmSurfaceVariant,
+                                    topLeft = Offset.Zero,
+                                    size = size,
+                                    cornerRadius = CornerRadius(12f, 12f)
+                                )
+                                val barHeight = (size.height * ratio).coerceAtLeast(
+                                    if (day.minutes > 0f) 8f else 0f
+                                )
+                                if (barHeight > 0f) {
+                                    drawRoundRect(
+                                        color = barColor,
+                                        topLeft = Offset(0f, size.height - barHeight),
+                                        size = Size(size.width, barHeight),
+                                        cornerRadius = CornerRadius(12f, 12f)
+                                    )
+                                }
+                                // Goal threshold line across bar
+                                val goalY = (size.height * (1f - goalRatio)).coerceIn(2f, size.height - 2f)
+                                drawLine(
+                                    color = CalmGreen.copy(alpha = 0.75f),
+                                    start = Offset(0f, goalY),
+                                    end = Offset(size.width, goalY),
+                                    strokeWidth = 2.dp.toPx(),
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = day.dayLabelAr.ifBlank { day.shortLabel },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isScheduledDay) DeepNavy else MutedNavy.copy(alpha = 0.65f),
+                                fontWeight = if (isScheduledDay) FontWeight.Medium else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = day.shortLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MutedNavy,
+                                maxLines = 1,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = CalmGreenContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "الأخضر: تحقّق الهدف ($effectiveGoal د)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CalmGreen,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    Text(
+                        text = "الخط المتقطّع = الهدف اليومي",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MutedNavy
+                    )
+                }
+            }
+        }
+    }
 }

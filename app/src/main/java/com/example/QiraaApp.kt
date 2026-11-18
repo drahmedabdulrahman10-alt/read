@@ -9,6 +9,8 @@ import com.example.data.content.BundledContent
 import com.example.data.local.AppRepository
 import com.example.data.local.db.AppDatabase
 import com.example.data.local.prefs.SettingsDataStore
+import com.example.data.reminder.ReminderNotificationHelper
+import com.example.data.reminder.ReminderScheduler
 import com.example.data.seed.SeedRepository
 import com.example.data.speech.AudioPlayer
 import com.example.data.speech.DeviceListener
@@ -18,15 +20,22 @@ import com.example.data.speech.WavRecorder
 import com.example.data.speech.WordSpeaker
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class AppContainer(application: Application) {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     val moshi: Moshi = Moshi.Builder().add(KotlinJsonAdapterFactory()).build()
 
     val database: AppDatabase = Room.databaseBuilder(
         application,
         AppDatabase::class.java,
         "qiraa_imlaa_db"
-    ).build()
+    ).addMigrations(AppDatabase.MIGRATION_1_2).build()
 
     val seedRepository: SeedRepository = SeedRepository(application, moshi)
     val bundledContent: BundledContent = BundledContent(application, moshi)
@@ -50,6 +59,16 @@ class AppContainer(application: Application) {
         deviceListener = deviceListener,
         geminiListener = geminiListener
     )
+
+    init {
+        ReminderNotificationHelper.ensureChannelCreated(application)
+        appScope.launch {
+            val initialSettings = settingsDataStore.settingsFlow.first()
+            if (initialSettings.reminderEnabled) {
+                ReminderScheduler.scheduleOrCancel(application, initialSettings)
+            }
+        }
+    }
 }
 
 class QiraaApp : Application() {

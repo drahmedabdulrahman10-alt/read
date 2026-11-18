@@ -77,11 +77,13 @@ import com.example.domain.model.WordStatus
 import com.example.domain.reading.ArabicTextUtils
 import com.example.ui.components.BarDatum
 import com.example.ui.components.PermissionRationaleCard
+import com.example.ui.components.PracticeSessionLifecycleTracker
 import com.example.ui.components.SimpleBarChart
 import com.example.ui.components.StoryIllustrationCard
 import com.example.ui.components.TtsArabicNoticeCard
 import com.example.ui.components.UnreviewedBadge
 import com.example.ui.components.formatPercentAr
+import com.example.ui.components.observePracticeTouchActivity
 import com.example.ui.theme.CalmAmber
 import com.example.ui.theme.CalmAmberContainer
 import com.example.ui.theme.CalmGreen
@@ -129,7 +131,16 @@ fun ReadingSessionScreen(
         micDenied = !granted
     }
 
+    if (story != null) {
+        PracticeSessionLifecycleTracker(
+            onResume = { viewModel.onSessionResumed() },
+            onPause = { viewModel.onSessionPaused() },
+            onTick = { viewModel.onSessionTick() }
+        )
+    }
+
     Scaffold(
+        modifier = Modifier.observePracticeTouchActivity { viewModel.onSessionUserActivity() },
         containerColor = WarmOffWhite,
         topBar = {
             TopAppBar(

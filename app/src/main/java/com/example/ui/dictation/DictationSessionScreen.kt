@@ -88,8 +88,10 @@ import com.example.domain.model.DictationMode
 import com.example.domain.model.DictationResult
 import com.example.domain.reading.ArabicTextUtils
 import com.example.ui.components.PermissionRationaleCard
+import com.example.ui.components.PracticeSessionLifecycleTracker
 import com.example.ui.components.TtsArabicNoticeCard
 import com.example.ui.components.UnreviewedBadge
+import com.example.ui.components.observePracticeTouchActivity
 import com.example.ui.theme.CalmAmber
 import com.example.ui.theme.CalmAmberContainer
 import com.example.ui.theme.CalmGreen
@@ -142,7 +144,16 @@ fun DictationSessionScreen(
         }
     }
 
+    if (state.story != null) {
+        PracticeSessionLifecycleTracker(
+            onResume = { viewModel.onSessionResumed() },
+            onPause = { viewModel.onSessionPaused() },
+            onTick = { viewModel.onSessionTick() }
+        )
+    }
+
     Scaffold(
+        modifier = Modifier.observePracticeTouchActivity { viewModel.onSessionUserActivity() },
         containerColor = WarmOffWhite,
         topBar = {
             TopAppBar(

@@ -6,6 +6,8 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -108,6 +110,9 @@ interface WordBankDao {
 
 @Dao
 interface DailyPracticeDao {
+    @Query("SELECT * FROM daily_practice ORDER BY dateIso DESC")
+    fun observeAll(): Flow<List<DailyPracticeEntity>>
+
     @Query("SELECT * FROM daily_practice ORDER BY dateIso DESC LIMIT 14")
     fun observeLast14Days(): Flow<List<DailyPracticeEntity>>
 
@@ -130,7 +135,7 @@ interface DailyPracticeDao {
         WordBankEntity::class,
         DailyPracticeEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -140,4 +145,20 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun dictationMistakeDao(): DictationMistakeDao
     abstract fun wordBankDao(): WordBankDao
     abstract fun dailyPracticeDao(): DailyPracticeDao
+
+    companion object {
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `daily_practice` ADD COLUMN `readingSeconds` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `daily_practice` ADD COLUMN `dictationSeconds` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `daily_practice` ADD COLUMN `lastUpdatedMillis` INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+    }
 }
