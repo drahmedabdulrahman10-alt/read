@@ -5,7 +5,7 @@ Goal: narration audio and one cover image for 24 stories of an Arabic reading ap
 ## Rules
 
 - Use the Google AI Studio account already signed in. Never enter passwords, never create API keys, never enable Google Drive saving (choose "Cancel and use Temporary chat" if asked).
-- Name every downloaded file EXACTLY as given in its step (rename after download if needed) and put all files in ONE folder on the Desktop named `studio_batch2`. Exact names matter: the app maps files to stories by name.
+- You cannot save to the user's computer. Instead, after each step, post the result in the chat labelled with its step code and file name (e.g. "A7 — level2_telescope_story.wav"), in step order, so the user can download them one by one in that same order.
 - Do the steps in order. If a step fails or a quota/limit/CAPTCHA appears, stop and report the step number. You may continue on a later day from the step where you stopped.
 - Never change the Arabic text. Paste it exactly, with every diacritic and period.
 
@@ -309,7 +309,7 @@ For each step: click the text box, Ctrl+A, paste the text, Ctrl+Enter, wait unti
 
 Open https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-2.1 . Right panel: Output format = "Images only". Remove "Grounding with Google Search" if present. Start a new chat every 8 images.
 
-For each step: paste the prompt, Ctrl+Enter, wait for the image (1-2 min), download it, rename to the given name (keep the original extension, e.g. .jpg or .png).
+For each step: paste the prompt, Ctrl+Enter, wait for the image (1-2 min), post it in the chat with its step code and file name.
 
 ### B1. File name: `level1_workshop_cover.<ext>`
 
