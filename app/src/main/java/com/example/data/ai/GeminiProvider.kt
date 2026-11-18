@@ -2,6 +2,8 @@ package com.example.data.ai
 
 import android.content.Context
 import android.util.Base64
+import android.util.Log
+import com.example.data.local.prefs.KeystoreCrypto
 import com.example.data.local.prefs.SettingsDataStore
 import com.example.data.speech.EngineTranscript
 import com.example.data.speech.SpeechListener
@@ -19,20 +21,61 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+enum class GeminiCapability {
+    TEXT,
+    AUDIO_TRANSCRIPTION,
+    VISION,
+    TTS,
+    IMAGE_GENERATION
+}
+
+data class GeminiModelInfo(
+    val id: String,
+    val supportedMethods: Set<String> = emptySet(),
+    val displayName: String = ""
+)
+
+internal object PreferIpv4Dns : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        val addresses = Dns.SYSTEM.lookup(hostname)
+        if (addresses.size <= 1) return addresses
+        // OkHttp 4.10.0 lacks Happy Eyeballs (fastFallback) and connects serially per address.
+        // Putting IPv4 ahead of IPv6 prevents dead/blackholed AAAA routes from exhausting callTimeout
+        // while keeping IPv6 addresses at the tail for IPv6-only / NAT64 networks.
+        return addresses.sortedBy { it is Inet6Address }
+    }
+}
 
 object GeminiRequestBuilder {
     const val BASE_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -40,11 +83,27 @@ object GeminiRequestBuilder {
     const val DEFAULT_TTS_STYLE = "calm, clear, and steady"
     const val CONNECTION_TEST_TEXT_PROMPT = "أجب بكلمة نعم"
     const val CONNECTION_TEST_TTS_WORD = "مَرْحَبًا"
+    const val DIAG_TEXT_PROMPT = "قل: مرحبا"
+    const val DIAG_MAX_BODY_CHARS = 300
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val invisibleModelCharsRegex =
+        Regex("[\\s\\u200B-\\u200F\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]+")
+    private val safeFileIdRegex = Regex("[^A-Za-z0-9_-]")
+    private val legacyUnhashedTtsRegex = Regex("^.+_\\d+\\.wav$")
+    private val secretQueryOrKeyRegex =
+        Regex("(AIza[0-9A-Za-z_-]{8,}|key=[^&\\s\"']+)", RegexOption.IGNORE_CASE)
+    private val versionRegex = Regex("^gemini-(\\d+)(?:\\.(\\d+))?")
 
     fun cleanModelId(modelId: String): String =
-        modelId.trim().removePrefix("models/")
+        modelId.replace(invisibleModelCharsRegex, "").removePrefix("models/")
+
+    fun modelsListUrl(pageToken: String? = null): String =
+        if (pageToken.isNullOrBlank()) {
+            "$BASE_MODELS_URL?pageSize=100"
+        } else {
+            "$BASE_MODELS_URL?pageSize=100&pageToken=$pageToken"
+        }
 
     fun generateContentUrl(modelId: String): String =
         "$BASE_MODELS_URL/${cleanModelId(modelId)}:generateContent"
@@ -58,16 +117,265 @@ object GeminiRequestBuilder {
     fun buildPostRequest(url: String, apiKey: String, body: JSONObject): Request =
         Request.Builder()
             .url(url)
-            .header(API_KEY_HEADER, apiKey)
+            .header(API_KEY_HEADER, KeystoreCrypto.sanitizeToken(apiKey))
             .post(body.toString().toRequestBody(jsonMediaType))
             .build()
 
     fun buildGetRequest(url: String, apiKey: String): Request =
         Request.Builder()
             .url(url)
-            .header(API_KEY_HEADER, apiKey)
+            .header(API_KEY_HEADER, KeystoreCrypto.sanitizeToken(apiKey))
             .get()
             .build()
+
+    fun sanitizeForDiagLog(raw: String, maxChars: Int = DIAG_MAX_BODY_CHARS): String {
+        if (raw.isBlank()) return ""
+        val collapsed = raw
+            .replace(secretQueryOrKeyRegex, "[REDACTED]")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return if (collapsed.length <= maxChars) {
+            collapsed
+        } else {
+            collapsed.take(maxChars) + "…"
+        }
+    }
+
+    fun parseModelsListJson(json: JSONObject): List<GeminiModelInfo> {
+        val arr = json.optJSONArray("models") ?: return emptyList()
+        val result = ArrayList<GeminiModelInfo>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val rawName = item.optString("name")
+            val id = cleanModelId(rawName)
+            if (id.isBlank()) continue
+            val methodsArr = item.optJSONArray("supportedGenerationMethods")
+            val methods = mutableSetOf<String>()
+            if (methodsArr != null) {
+                for (m in 0 until methodsArr.length()) {
+                    val method = methodsArr.optString(m).trim()
+                    if (method.isNotEmpty()) methods.add(method)
+                }
+            }
+            result.add(
+                GeminiModelInfo(
+                    id = id,
+                    supportedMethods = methods,
+                    displayName = item.optString("displayName").trim()
+                )
+            )
+        }
+        return result
+    }
+
+    fun isModelInCatalog(
+        modelId: String,
+        availableModels: List<GeminiModelInfo>,
+        requiredMethod: String? = null
+    ): Boolean {
+        val clean = cleanModelId(modelId)
+        if (clean.isBlank()) return false
+        return availableModels.any { info ->
+            info.id.equals(clean, ignoreCase = true) &&
+                (requiredMethod == null ||
+                    info.supportedMethods.isEmpty() ||
+                    requiredMethod in info.supportedMethods)
+        }
+    }
+
+    fun selectBestModelForCapability(
+        configuredModel: String,
+        availableModels: List<GeminiModelInfo>,
+        capability: GeminiCapability,
+        excludedModels: Set<String> = emptySet()
+    ): String {
+        val cleanConfigured = cleanModelId(configuredModel)
+        val excludedLower = excludedModels.map { cleanModelId(it).lowercase() }.toSet()
+
+        val requiredMethod = if (
+            capability == GeminiCapability.IMAGE_GENERATION &&
+            cleanConfigured.startsWith("imagen", ignoreCase = true)
+        ) {
+            "predict"
+        } else {
+            "generateContent"
+        }
+
+        val matchingConfigured = availableModels.firstOrNull { info ->
+            info.id.equals(cleanConfigured, ignoreCase = true) &&
+                info.id.lowercase() !in excludedLower &&
+                (info.supportedMethods.isEmpty() || requiredMethod in info.supportedMethods)
+        }
+        if (matchingConfigured != null) {
+            return matchingConfigured.id
+        }
+
+        if (availableModels.isEmpty() &&
+            cleanConfigured.isNotBlank() &&
+            cleanConfigured.lowercase() !in excludedLower
+        ) {
+            return cleanConfigured
+        }
+
+        val candidates = availableModels.filter { info ->
+            info.id.lowercase() !in excludedLower
+        }
+
+        return when (capability) {
+            GeminiCapability.TEXT,
+            GeminiCapability.AUDIO_TRANSCRIPTION,
+            GeminiCapability.VISION -> {
+                val valid = candidates.filter { info ->
+                    val lower = info.id.lowercase()
+                    val supportsGen = info.supportedMethods.isEmpty() ||
+                        "generateContent" in info.supportedMethods
+                    supportsGen &&
+                        lower.startsWith("gemini") &&
+                        !lower.contains("tts") &&
+                        !lower.contains("image") &&
+                        !lower.contains("imagen") &&
+                        !lower.contains("banana") &&
+                        !lower.contains("veo") &&
+                        !lower.contains("embedding") &&
+                        !lower.contains("aqa") &&
+                        !lower.contains("learnlm") &&
+                        !lower.contains("robotics") &&
+                        !lower.contains("computer-use") &&
+                        !lower.contains("native-audio") &&
+                        !lower.contains("live") &&
+                        !lower.contains("bisheng")
+                }
+                valid.sortedWith(flashModelComparator).firstOrNull()?.id
+                    ?: staticFallbackFor(capability, excludedLower, cleanConfigured)
+            }
+
+            GeminiCapability.TTS -> {
+                val valid = candidates.filter { info ->
+                    val lower = info.id.lowercase()
+                    val supportsGen = info.supportedMethods.isEmpty() ||
+                        "generateContent" in info.supportedMethods
+                    supportsGen && lower.startsWith("gemini") && lower.contains("tts")
+                }
+                valid.sortedWith(ttsModelComparator).firstOrNull()?.id
+                    ?: staticFallbackFor(capability, excludedLower, cleanConfigured)
+            }
+
+            GeminiCapability.IMAGE_GENERATION -> {
+                val valid = candidates.filter { info ->
+                    val lower = info.id.lowercase()
+                    val isGenImage = (lower.contains("image") || lower.contains("banana")) &&
+                        (info.supportedMethods.isEmpty() || "generateContent" in info.supportedMethods)
+                    val isImagen = lower.startsWith("imagen") &&
+                        (info.supportedMethods.isEmpty() || "predict" in info.supportedMethods)
+                    isGenImage || isImagen
+                }
+                valid.sortedWith(imageModelComparator).firstOrNull()?.id
+                    ?: staticFallbackFor(capability, excludedLower, cleanConfigured)
+            }
+        }
+    }
+
+    private fun parseGeminiVersion(lowerId: String): Pair<Int, Int> {
+        val m = versionRegex.find(lowerId)
+        if (m != null) {
+            val major = m.groupValues[1].toIntOrNull() ?: 0
+            val minor = m.groupValues[2].toIntOrNull() ?: 0
+            return major to minor
+        }
+        return if (lowerId.contains("latest")) 2 to 4 else 0 to 0
+    }
+
+    private val flashModelComparator = Comparator<GeminiModelInfo> { a, b ->
+        val la = a.id.lowercase()
+        val lb = b.id.lowercase()
+
+        fun flashTier(id: String): Int = when {
+            id.contains("flash") && !id.contains("lite") -> 0
+            id.contains("flash") && id.contains("lite") -> 1
+            else -> 2
+        }
+
+        fun expPenalty(id: String): Int = when {
+            id.contains("exp") || id.contains("thinking") -> 1
+            else -> 0
+        }
+
+        fun stabilityRank(id: String): Int = when {
+            !id.contains("preview") && !id.contains("exp") && !id.contains("latest") &&
+                !Regex("-\\d{2}-\\d{2}$").containsMatchIn(id) &&
+                !Regex("-00\\d$").containsMatchIn(id) -> 0
+            !id.contains("preview") && !id.contains("exp") && !id.contains("latest") -> 1
+            id.contains("latest") -> 2
+            else -> 3
+        }
+
+        val tierCmp = flashTier(la).compareTo(flashTier(lb))
+        if (tierCmp != 0) return@Comparator tierCmp
+
+        val expCmp = expPenalty(la).compareTo(expPenalty(lb))
+        if (expCmp != 0) return@Comparator expCmp
+
+        val (majA, minA) = parseGeminiVersion(la)
+        val (majB, minB) = parseGeminiVersion(lb)
+        if (majA != majB) return@Comparator majB.compareTo(majA)
+        if (minA != minB) return@Comparator minB.compareTo(minA)
+
+        val stabCmp = stabilityRank(la).compareTo(stabilityRank(lb))
+        if (stabCmp != 0) return@Comparator stabCmp
+
+        la.compareTo(lb)
+    }
+
+    private val ttsModelComparator = Comparator<GeminiModelInfo> { a, b ->
+        val la = a.id.lowercase()
+        val lb = b.id.lowercase()
+        val flashCmp = (if (la.contains("flash")) 0 else 1).compareTo(if (lb.contains("flash")) 0 else 1)
+        if (flashCmp != 0) return@Comparator flashCmp
+        val (majA, minA) = parseGeminiVersion(la)
+        val (majB, minB) = parseGeminiVersion(lb)
+        if (majA != majB) return@Comparator majB.compareTo(majA)
+        if (minA != minB) return@Comparator minB.compareTo(minA)
+        la.compareTo(lb)
+    }
+
+    private val imageModelComparator = Comparator<GeminiModelInfo> { a, b ->
+        val la = a.id.lowercase()
+        val lb = b.id.lowercase()
+        val genCmp = (if (la.startsWith("gemini")) 0 else 1).compareTo(if (lb.startsWith("gemini")) 0 else 1)
+        if (genCmp != 0) return@Comparator genCmp
+        val flashCmp = (if (la.contains("flash")) 0 else 1).compareTo(if (lb.contains("flash")) 0 else 1)
+        if (flashCmp != 0) return@Comparator flashCmp
+        val (majA, minA) = parseGeminiVersion(la)
+        val (majB, minB) = parseGeminiVersion(lb)
+        if (majA != majB) return@Comparator majB.compareTo(majA)
+        if (minA != minB) return@Comparator minB.compareTo(minA)
+        la.compareTo(lb)
+    }
+
+    private fun staticFallbackFor(
+        capability: GeminiCapability,
+        excludedLower: Set<String>,
+        cleanConfigured: String
+    ): String {
+        val candidates = when (capability) {
+            GeminiCapability.TEXT,
+            GeminiCapability.AUDIO_TRANSCRIPTION,
+            GeminiCapability.VISION -> listOf(
+                "gemini-2.5-flash",
+                "gemini-2.0-flash",
+                "gemini-flash-latest"
+            )
+            GeminiCapability.TTS -> listOf(
+                "gemini-2.5-flash-preview-tts"
+            )
+            GeminiCapability.IMAGE_GENERATION -> listOf(
+                "gemini-2.5-flash-image",
+                "imagen-3.0-generate-002"
+            )
+        }
+        return candidates.firstOrNull { it.lowercase() !in excludedLower }
+            ?: cleanConfigured.ifBlank { "gemini-2.5-flash" }
+    }
 
     fun lowestThinkingConfigForModel(modelId: String?): JSONObject? {
         if (modelId.isNullOrBlank()) return null
@@ -109,6 +417,18 @@ object GeminiRequestBuilder {
             // Unknown / non-thinking models: omit rather than risk breaking the request
             else -> null
         }
+    }
+
+    fun stripThinkingConfig(body: JSONObject): JSONObject? {
+        val genCfg = body.optJSONObject("generationConfig") ?: return null
+        if (!genCfg.has("thinkingConfig")) return null
+        val cloned = JSONObject(body.toString())
+        val clonedGen = cloned.optJSONObject("generationConfig") ?: return null
+        clonedGen.remove("thinkingConfig")
+        if (clonedGen.length() == 0) {
+            cloned.remove("generationConfig")
+        }
+        return cloned
     }
 
     fun buildInlineMediaBody(
@@ -169,10 +489,95 @@ object GeminiRequestBuilder {
             }
         }
 
-    fun wordCacheKey(word: String, modelId: String, voiceName: String): String {
-        val raw = "${cleanModelId(modelId)}|${voiceName.trim()}|${word.trim()}"
+    private fun sha256Hex12(raw: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         return digest.take(12).joinToString("") { "%02x".format(it) }
+    }
+
+    fun wordCacheKey(word: String, modelId: String, voiceName: String): String {
+        val effectiveVoice = voiceName.trim().ifBlank { GeminiModelsConfig().ttsVoice }
+        val raw = "${cleanModelId(modelId)}|$effectiveVoice|${word.trim()}"
+        return sha256Hex12(raw)
+    }
+
+    fun sentenceTtsCacheKey(
+        textId: String,
+        sentenceIndex: Int,
+        text: String,
+        modelId: String,
+        voiceName: String
+    ): String {
+        val safeId = textId.trim().replace(safeFileIdRegex, "_")
+        val effectiveVoice = voiceName.trim().ifBlank { GeminiModelsConfig().ttsVoice }
+        val hash = sha256Hex12("${cleanModelId(modelId)}|$effectiveVoice|$text")
+        return "${safeId}_${sentenceIndex}_${hash}"
+    }
+
+    fun resolveSentenceTtsCacheFile(
+        cacheDir: File,
+        textId: String,
+        sentenceIndex: Int,
+        text: String,
+        modelId: String,
+        voiceName: String,
+        evictStale: Boolean = true
+    ): File {
+        val safeId = textId.trim().replace(safeFileIdRegex, "_")
+        val key = sentenceTtsCacheKey(textId, sentenceIndex, text, modelId, voiceName)
+        val keepName = "$key.wav"
+        val target = File(cacheDir, keepName)
+        if (evictStale && cacheDir.exists()) {
+            val legacyName = "${safeId}_${sentenceIndex}.wav"
+            val slotPrefix = "${safeId}_${sentenceIndex}_"
+            cacheDir.listFiles()?.forEach { file ->
+                val name = file.name
+                val isStaleForSlot = (name == legacyName ||
+                    (name.startsWith(slotPrefix) && name.endsWith(".wav"))) && name != keepName
+                val isAnyLegacyUnhashed = legacyUnhashedTtsRegex.matches(name)
+                if (isStaleForSlot || isAnyLegacyUnhashed) {
+                    runCatching { file.delete() }
+                }
+            }
+        }
+        return target
+    }
+
+    fun illustrationCacheKey(
+        textId: String,
+        title: String,
+        storyText: String,
+        modelId: String
+    ): String {
+        val safeId = textId.trim().replace(safeFileIdRegex, "_")
+        val hash = sha256Hex12("${cleanModelId(modelId)}|$title|$storyText")
+        return "${safeId}_${hash}"
+    }
+
+    fun resolveIllustrationCacheFile(
+        cacheDir: File,
+        textId: String,
+        title: String,
+        storyText: String,
+        modelId: String,
+        evictStale: Boolean = true
+    ): File {
+        val safeId = textId.trim().replace(safeFileIdRegex, "_")
+        val key = illustrationCacheKey(textId, title, storyText, modelId)
+        val keepName = "$key.png"
+        val target = File(cacheDir, keepName)
+        if (evictStale && cacheDir.exists()) {
+            val legacyName = "$safeId.png"
+            val slotPrefix = "${safeId}_"
+            cacheDir.listFiles()?.forEach { file ->
+                val name = file.name
+                val isStale = (name == legacyName ||
+                    (name.startsWith(slotPrefix) && name.endsWith(".png"))) && name != keepName
+                if (isStale) {
+                    runCatching { file.delete() }
+                }
+            }
+        }
+        return target
     }
 
     fun parseSentenceAiFeedback(
@@ -306,7 +711,24 @@ class GeminiProvider(
     private val _lastError = MutableStateFlow<GeminiDiagnosticError?>(null)
     override val lastError: StateFlow<GeminiDiagnosticError?> = _lastError.asStateFlow()
 
+    private val _resolvedModels = MutableStateFlow<Map<String, ResolvedModelUsage>>(emptyMap())
+    override val resolvedModels: StateFlow<Map<String, ResolvedModelUsage>> = _resolvedModels.asStateFlow()
+
+    private val catalogMutex = Mutex()
+    @Volatile private var cachedCatalog: List<GeminiModelInfo> = emptyList()
+    @Volatile private var cachedCatalogAtMs: Long = 0L
+    private val notFoundModelIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     private val baseClient = OkHttpClient.Builder()
+        .dns(PreferIpv4Dns)
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectionPool(ConnectionPool(5, 30, TimeUnit.SECONDS))
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 32
+                maxRequestsPerHost = 16
+            }
+        )
         .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .readTimeout(TIMEOUT_TRANSCRIPTION_MS, TimeUnit.MILLISECONDS)
         .writeTimeout(TIMEOUT_TRANSCRIPTION_MS, TimeUnit.MILLISECONDS)
@@ -323,74 +745,264 @@ class GeminiProvider(
             .build()
     }
 
+    private fun logDiagInfo(message: String) {
+        runCatching { Log.i(DIAG_LOG_TAG, GeminiRequestBuilder.sanitizeForDiagLog(message, 450)) }
+    }
+
+    private fun logDiagWarn(message: String) {
+        runCatching { Log.w(DIAG_LOG_TAG, GeminiRequestBuilder.sanitizeForDiagLog(message, 450)) }
+    }
+
     private fun recordFailure(
         operation: String,
         modelId: String,
         code: String,
         latencyMs: Long,
         messageAr: String,
+        rawDetailForLog: String? = null,
         cause: Throwable? = null
     ): GeminiCallException {
+        val cleanModel = GeminiRequestBuilder.cleanModelId(modelId).ifBlank { "unknown" }
+        val safeLatency = latencyMs.coerceAtLeast(1L)
         val diag = GeminiDiagnosticError(
             operation = operation,
-            modelId = GeminiRequestBuilder.cleanModelId(modelId),
+            modelId = cleanModel,
             code = code,
-            latencyMs = latencyMs.coerceAtLeast(1L),
+            latencyMs = safeLatency,
             messageAr = messageAr
         )
         _lastError.value = diag
+        val errClass = cause?.javaClass?.simpleName
+        val statusSummary = if (errClass != null && !code.contains(errClass)) "$code/$errClass" else code
+        val snippet = GeminiRequestBuilder.sanitizeForDiagLog(
+            rawDetailForLog ?: cause?.message ?: messageAr
+        )
+        logDiagWarn(
+            "FAIL stage=$operation model=$cleanModel status=$statusSummary elapsedMs=${safeLatency}ms detail=$snippet"
+        )
         return GeminiCallException(diag, cause)
     }
 
-    private data class TimedJsonResponse(
-        val json: JSONObject,
-        val latencyMs: Long
+    private fun recordModelUsage(
+        roleKey: String,
+        roleLabelAr: String,
+        configuredModel: String,
+        actualModel: String
+    ) {
+        val cleanConfigured = GeminiRequestBuilder.cleanModelId(configuredModel)
+        val cleanActual = GeminiRequestBuilder.cleanModelId(actualModel)
+        if (cleanActual.isBlank()) return
+        val usage = ResolvedModelUsage(
+            roleKey = roleKey,
+            roleLabelAr = roleLabelAr,
+            configuredModel = cleanConfigured,
+            actualModel = cleanActual,
+            didFallback = !cleanConfigured.equals(cleanActual, ignoreCase = true)
+        )
+        _resolvedModels.update { prev -> prev + (roleKey to usage) }
+    }
+
+    private data class RawHttpResponse(
+        val code: Int,
+        val isSuccessful: Boolean,
+        val body: String
     )
 
-    private suspend fun requireKeyAndEnabled(): Result<String> {
+    private data class TimedJsonResponse(
+        val json: JSONObject,
+        val latencyMs: Long,
+        val httpCode: Int = 200,
+        val rawBody: String = "",
+        val actualModelId: String = ""
+    )
+
+    private suspend fun requireKeyAndEnabled(operation: String, modelId: String): Result<String> {
         val settings = settingsDataStore.settingsFlow.first()
         if (!settings.aiEnabled) {
+            logDiagWarn("FAIL stage=$operation model=${GeminiRequestBuilder.cleanModelId(modelId)} status=ai_disabled elapsedMs=0ms")
             return Result.failure(IllegalStateException("ميزات الذكاء الاصطناعي متوقفة حاليًا في الإعدادات."))
         }
         val key = settingsDataStore.getDecryptedApiKey()
         if (key.isBlank()) {
+            logDiagWarn("FAIL stage=$operation model=${GeminiRequestBuilder.cleanModelId(modelId)} status=missing_key elapsedMs=0ms")
             return Result.failure(IllegalStateException("لم يُدخَل مفتاح Gemini في إعدادات وليّ الأمر."))
         }
         return Result.success(key)
     }
 
-    private suspend fun requireKeyOnly(): Result<String> {
+    private suspend fun requireKeyOnly(operation: String, modelId: String): Result<String> {
         val key = settingsDataStore.getDecryptedApiKey()
         if (key.isBlank()) {
+            logDiagWarn("FAIL stage=$operation model=${GeminiRequestBuilder.cleanModelId(modelId)} status=missing_key elapsedMs=0ms")
             return Result.failure(IllegalStateException("لم يُدخَل مفتاح Gemini في إعدادات وليّ الأمر."))
         }
         return Result.success(key)
+    }
+
+    private suspend fun ensureModelsCatalog(
+        apiKey: String,
+        forceRefresh: Boolean = false
+    ): List<GeminiModelInfo> {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && cachedCatalog.isNotEmpty() && (now - cachedCatalogAtMs) < CATALOG_TTL_MS) {
+            return cachedCatalog
+        }
+        return catalogMutex.withLock {
+            val recheckNow = System.currentTimeMillis()
+            if (!forceRefresh && cachedCatalog.isNotEmpty() && (recheckNow - cachedCatalogAtMs) < CATALOG_TTL_MS) {
+                return@withLock cachedCatalog
+            }
+            val req = GeminiRequestBuilder.buildGetRequest(GeminiRequestBuilder.modelsListUrl(), apiKey)
+            executeJsonRequest(
+                req = req,
+                callTimeoutMs = TIMEOUT_MODELS_LIST_MS,
+                operation = "models_list",
+                modelId = "models",
+                updateGlobalLastError = false
+            ).fold(
+                onSuccess = { timed ->
+                    val parsed = GeminiRequestBuilder.parseModelsListJson(timed.json)
+                    if (parsed.isNotEmpty()) {
+                        cachedCatalog = parsed
+                        cachedCatalogAtMs = System.currentTimeMillis()
+                    }
+                    cachedCatalog
+                },
+                onFailure = {
+                    cachedCatalog
+                }
+            )
+        }
+    }
+
+    private fun isHttpNotFound(err: Throwable?): Boolean {
+        val code = (err as? GeminiCallException)?.diagnostic?.code.orEmpty()
+        return code.startsWith("HTTP 404")
+    }
+
+    private fun isHttpBadRequest(err: Throwable?): Boolean {
+        val code = (err as? GeminiCallException)?.diagnostic?.code.orEmpty()
+        return code.startsWith("HTTP 400")
+    }
+
+    private suspend fun executeGenerateContentWithFallback(
+        roleKey: String,
+        roleLabelAr: String,
+        configuredModel: String,
+        capability: GeminiCapability,
+        apiKey: String,
+        callTimeoutMs: Long,
+        operation: String,
+        buildBodyForModel: (String) -> JSONObject
+    ): Result<TimedJsonResponse> {
+        val cleanConfigured = GeminiRequestBuilder.cleanModelId(configuredModel)
+        val catalog = ensureModelsCatalog(apiKey, forceRefresh = false)
+        var chosenModel = GeminiRequestBuilder.selectBestModelForCapability(
+            configuredModel = cleanConfigured,
+            availableModels = catalog,
+            capability = capability,
+            excludedModels = notFoundModelIds
+        )
+        if (!chosenModel.equals(cleanConfigured, ignoreCase = true)) {
+            logDiagInfo(
+                "FALLBACK stage=$operation configured=$cleanConfigured actual=$chosenModel reason=absent_from_models_list"
+            )
+        }
+        recordModelUsage(roleKey, roleLabelAr, cleanConfigured, chosenModel)
+
+        var body = buildBodyForModel(chosenModel)
+        var result = postGenerateContent(
+            modelId = chosenModel,
+            apiKey = apiKey,
+            body = body,
+            callTimeoutMs = callTimeoutMs,
+            operation = operation
+        )
+
+        // Automatic fallback on HTTP 404 (not found)
+        if (result.isFailure && isHttpNotFound(result.exceptionOrNull())) {
+            notFoundModelIds.add(chosenModel)
+            val refreshedCatalog = if (catalog.isEmpty()) {
+                ensureModelsCatalog(apiKey, forceRefresh = true)
+            } else {
+                catalog
+            }
+            val fallbackModel = GeminiRequestBuilder.selectBestModelForCapability(
+                configuredModel = cleanConfigured,
+                availableModels = refreshedCatalog,
+                capability = capability,
+                excludedModels = notFoundModelIds
+            )
+            if (fallbackModel.isNotBlank() && !fallbackModel.equals(chosenModel, ignoreCase = true)) {
+                logDiagInfo(
+                    "FALLBACK stage=$operation configured=$chosenModel actual=$fallbackModel reason=http_404"
+                )
+                chosenModel = fallbackModel
+                recordModelUsage(roleKey, roleLabelAr, cleanConfigured, chosenModel)
+                body = buildBodyForModel(chosenModel)
+                result = postGenerateContent(
+                    modelId = chosenModel,
+                    apiKey = apiKey,
+                    body = body,
+                    callTimeoutMs = callTimeoutMs,
+                    operation = operation
+                )
+            }
+        }
+
+        // If a model rejects thinkingConfig with HTTP 400, retry once without thinkingConfig
+        if (result.isFailure && isHttpBadRequest(result.exceptionOrNull())) {
+            val strippedBody = GeminiRequestBuilder.stripThinkingConfig(body)
+            if (strippedBody != null) {
+                logDiagInfo("RETRY stage=$operation model=$chosenModel reason=strip_thinking_config_after_400")
+                result = postGenerateContent(
+                    modelId = chosenModel,
+                    apiKey = apiKey,
+                    body = strippedBody,
+                    callTimeoutMs = callTimeoutMs,
+                    operation = operation
+                )
+            }
+        }
+
+        return result.map { it.copy(actualModelId = chosenModel) }
     }
 
     override suspend fun transcribeAudio(wavFile: File, modelId: String): Result<String> =
         withContext(Dispatchers.IO) {
-            val apiKey = requireKeyAndEnabled().getOrElse { return@withContext Result.failure(it) }
+            val apiKey = requireKeyAndEnabled("transcribe", modelId).getOrElse {
+                return@withContext Result.failure(it)
+            }
             if (!wavFile.exists()) {
                 return@withContext Result.failure(IllegalStateException("ملف الصوت غير موجود."))
             }
 
             val base64Wav = Base64.encodeToString(wavFile.readBytes(), Base64.NO_WRAP)
             val prompt = "Transcribe exactly what the speaker said in Arabic, word for word, including mistakes, repetitions and wrong words. Do not correct anything. Do not add words. Output only the transcript."
-            val body = GeminiRequestBuilder.buildInlineMediaBody(
-                prompt = prompt,
-                mimeType = "audio/wav",
-                base64Data = base64Wav,
-                modelId = modelId
-            )
 
-            postGenerateContent(
-                modelId = modelId,
+            executeGenerateContentWithFallback(
+                roleKey = ROLE_TRANSCRIPTION,
+                roleLabelAr = "تفريغ الصوت",
+                configuredModel = modelId,
+                capability = GeminiCapability.AUDIO_TRANSCRIPTION,
                 apiKey = apiKey,
-                body = body,
                 callTimeoutMs = TIMEOUT_TRANSCRIPTION_MS,
-                operation = "transcribe"
+                operation = "transcribe",
+                buildBodyForModel = { activeModel ->
+                    GeminiRequestBuilder.buildInlineMediaBody(
+                        prompt = prompt,
+                        mimeType = "audio/wav",
+                        base64Data = base64Wav,
+                        modelId = activeModel
+                    )
+                }
             ).mapCatching { timed ->
-                ensureValidTextResponse(timed, operation = "transcribe", modelId = modelId, allowEmptySpeech = true)
+                ensureValidTextResponse(
+                    timed = timed,
+                    operation = "transcribe",
+                    modelId = timed.actualModelId.ifBlank { modelId },
+                    allowEmptySpeech = true
+                )
             }
         }
 
@@ -398,7 +1010,9 @@ class GeminiProvider(
         mistakesSummary: String,
         modelId: String
     ): Result<String> = withContext(Dispatchers.IO) {
-        val apiKey = requireKeyAndEnabled().getOrElse { return@withContext Result.failure(it) }
+        val apiKey = requireKeyAndEnabled("coach", modelId).getOrElse {
+            return@withContext Result.failure(it)
+        }
         val prompt = """
 أنت مدرّب قراءة وإملاء هادئ ومشجّع لليافعين (10-16 سنة).
 بناءً على سجل الأخطاء النصي التالي فقط، اكتب جملتين أو ثلاث جمل قصيرة ومحددة باللغة العربية الفصحى المبسّطة:
@@ -408,16 +1022,23 @@ class GeminiProvider(
 $mistakesSummary
         """.trimIndent()
 
-        val body = GeminiRequestBuilder.buildTextBody(prompt, modelId = modelId)
-
-        postGenerateContent(
-            modelId = modelId,
+        executeGenerateContentWithFallback(
+            roleKey = ROLE_COACH,
+            roleLabelAr = "المعلّم الذكي",
+            configuredModel = modelId,
+            capability = GeminiCapability.TEXT,
             apiKey = apiKey,
-            body = body,
             callTimeoutMs = TIMEOUT_TEACHER_NOTE_MS,
-            operation = "coach"
+            operation = "coach",
+            buildBodyForModel = { activeModel ->
+                GeminiRequestBuilder.buildTextBody(prompt, modelId = activeModel)
+            }
         ).mapCatching { timed ->
-            ensureValidTextResponse(timed, operation = "coach", modelId = modelId)
+            ensureValidTextResponse(
+                timed = timed,
+                operation = "coach",
+                modelId = timed.actualModelId.ifBlank { modelId }
+            )
         }
     }
 
@@ -427,7 +1048,9 @@ $mistakesSummary
         wordResults: List<WordResult>,
         modelId: String
     ): Result<SentenceAiFeedback> = withContext(Dispatchers.IO) {
-        val apiKey = requireKeyAndEnabled().getOrElse { return@withContext Result.failure(it) }
+        val apiKey = requireKeyAndEnabled("teacher_note", modelId).getOrElse {
+            return@withContext Result.failure(it)
+        }
         val nonCorrectPositions = wordResults
             .filter { it.status != WordStatus.CORRECT }
             .map { it.position }
@@ -457,19 +1080,24 @@ $perWordLines
 - في "likelyCorrectPositions": ضع أرقام المواضع (position) من الكلمات غير الصحيحة فقط إذا رجّحت من النص المسموع أن المتعلّم قرأها صحيحة لكن محرّك الاستماع أساء كتابتها؛ وإلا اتركها مصفوفة فارغة [].
         """.trimIndent()
 
-        val body = GeminiRequestBuilder.buildTextBody(
-            prompt = prompt,
-            responseMimeType = "application/json",
-            modelId = modelId
-        )
-        postGenerateContent(
-            modelId = modelId,
+        executeGenerateContentWithFallback(
+            roleKey = ROLE_COACH,
+            roleLabelAr = "المعلّم الذكي",
+            configuredModel = modelId,
+            capability = GeminiCapability.TEXT,
             apiKey = apiKey,
-            body = body,
             callTimeoutMs = TIMEOUT_TEACHER_NOTE_MS,
-            operation = "teacher_note"
+            operation = "teacher_note",
+            buildBodyForModel = { activeModel ->
+                GeminiRequestBuilder.buildTextBody(
+                    prompt = prompt,
+                    responseMimeType = "application/json",
+                    modelId = activeModel
+                )
+            }
         ).mapCatching { timed ->
-            val raw = ensureValidTextResponse(timed, operation = "teacher_note", modelId = modelId)
+            val usedModel = timed.actualModelId.ifBlank { modelId }
+            val raw = ensureValidTextResponse(timed, operation = "teacher_note", modelId = usedModel)
             val unwrapped = raw.trim()
                 .removePrefix("```json")
                 .removePrefix("```")
@@ -481,10 +1109,11 @@ $perWordLines
                 } catch (je: JSONException) {
                     throw recordFailure(
                         operation = "teacher_note",
-                        modelId = modelId,
+                        modelId = usedModel,
                         code = "parse_error (malformed_json)",
                         latencyMs = timed.latencyMs,
                         messageAr = "تعذّر قراءة ملاحظة المعلّم الذكي.",
+                        rawDetailForLog = unwrapped,
                         cause = je
                     )
                 }
@@ -493,7 +1122,7 @@ $perWordLines
             if (parsed.noteAr.isBlank()) {
                 throw recordFailure(
                     operation = "teacher_note",
-                    modelId = modelId,
+                    modelId = usedModel,
                     code = "parse_error (empty_note)",
                     latencyMs = timed.latencyMs,
                     messageAr = "لم يُرجع المعلّم الذكي ملاحظة واضحة."
@@ -507,7 +1136,9 @@ $perWordLines
         aggregatedReport: String,
         modelId: String
     ): Result<String> = withContext(Dispatchers.IO) {
-        val apiKey = requireKeyOnly().getOrElse { return@withContext Result.failure(it) }
+        val apiKey = requireKeyOnly("parent_summary", modelId).getOrElse {
+            return@withContext Result.failure(it)
+        }
         val prompt = """
 أنت مستشار تربوي لتعليم القراءة والإملاء بالعربية لليافعين، تخاطب وليّ الأمر بعربية واضحة وموجزة ومطمئنة.
 بناءً على بيانات آخر 14 يومًا التالية فقط (نصوص وأرقام دون صوت)، اكتب ملخّصًا قصيرًا منظمًا يشمل:
@@ -519,15 +1150,23 @@ $perWordLines
 $aggregatedReport
         """.trimIndent()
 
-        val body = GeminiRequestBuilder.buildTextBody(prompt, modelId = modelId)
-        postGenerateContent(
-            modelId = modelId,
+        executeGenerateContentWithFallback(
+            roleKey = ROLE_COACH,
+            roleLabelAr = "المعلّم الذكي",
+            configuredModel = modelId,
+            capability = GeminiCapability.TEXT,
             apiKey = apiKey,
-            body = body,
             callTimeoutMs = TIMEOUT_PARENT_SUMMARY_MS,
-            operation = "parent_summary"
+            operation = "parent_summary",
+            buildBodyForModel = { activeModel ->
+                GeminiRequestBuilder.buildTextBody(prompt, modelId = activeModel)
+            }
         ).mapCatching { timed ->
-            ensureValidTextResponse(timed, operation = "parent_summary", modelId = modelId)
+            ensureValidTextResponse(
+                timed = timed,
+                operation = "parent_summary",
+                modelId = timed.actualModelId.ifBlank { modelId }
+            )
         }
     }
 
@@ -536,7 +1175,9 @@ $aggregatedReport
         expectedText: String,
         modelId: String
     ): Result<PaperAnalysisResult> = withContext(Dispatchers.IO) {
-        val apiKey = requireKeyAndEnabled().getOrElse { return@withContext Result.failure(it) }
+        val apiKey = requireKeyAndEnabled("paper_vision", modelId).getOrElse {
+            return@withContext Result.failure(it)
+        }
         if (!imageFile.exists()) {
             return@withContext Result.failure(IllegalStateException("ملف الصورة غير موجود."))
         }
@@ -547,24 +1188,28 @@ $aggregatedReport
 Transcribe exactly what is written in Arabic in this handwritten photo, letter by letter, keeping spelling mistakes; do not correct anything. Output only the exact Arabic words written by the student, separated by spaces.
         """.trimIndent()
 
-        val body = GeminiRequestBuilder.buildInlineMediaBody(
-            prompt = prompt,
-            mimeType = mime,
-            base64Data = base64Img,
-            modelId = modelId
-        )
-
-        postGenerateContent(
-            modelId = modelId,
+        executeGenerateContentWithFallback(
+            roleKey = ROLE_VISION,
+            roleLabelAr = "قراءة الورق",
+            configuredModel = modelId,
+            capability = GeminiCapability.VISION,
             apiKey = apiKey,
-            body = body,
             callTimeoutMs = TIMEOUT_TRANSCRIPTION_MS,
-            operation = "paper_vision"
+            operation = "paper_vision",
+            buildBodyForModel = { activeModel ->
+                GeminiRequestBuilder.buildInlineMediaBody(
+                    prompt = prompt,
+                    mimeType = mime,
+                    base64Data = base64Img,
+                    modelId = activeModel
+                )
+            }
         ).mapCatching { timed ->
+            val usedModel = timed.actualModelId.ifBlank { modelId }
             val rawTranscript = ensureValidTextResponse(
                 timed,
                 operation = "paper_vision",
-                modelId = modelId,
+                modelId = usedModel,
                 allowEmptySpeech = true
             )
             val dictationCheck = checkDictation(expectedText, rawTranscript)
@@ -591,17 +1236,36 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
         modelId: String
     ): Result<File> = withContext(Dispatchers.IO) {
         val cacheDir = File(context.filesDir, "illustrations").apply { mkdirs() }
-        val cachedFile = File(cacheDir, "${textId}.png")
+        val cleanConfigured = GeminiRequestBuilder.cleanModelId(modelId)
+
+        val cachedFile = GeminiRequestBuilder.resolveIllustrationCacheFile(
+            cacheDir = cacheDir,
+            textId = textId,
+            title = title,
+            storyText = storyText,
+            modelId = cleanConfigured,
+            evictStale = true
+        )
         if (cachedFile.exists() && cachedFile.length() > 0L) {
             return@withContext Result.success(cachedFile)
         }
 
-        val apiKey = requireKeyAndEnabled().getOrElse { return@withContext Result.failure(it) }
-        val prompt = "Flat, calm, modern editorial illustration suitable for teenagers depicting the Arabic story \"$title\": $storyText. Warm cream, cobalt blue, and muted terracotta palette. Strictly no text, no letters, no Arabic or English words inside the image."
-        val cleanModel = GeminiRequestBuilder.cleanModelId(modelId)
+        val apiKey = requireKeyAndEnabled("illustration", modelId).getOrElse {
+            return@withContext Result.failure(it)
+        }
+        val catalog = ensureModelsCatalog(apiKey, forceRefresh = false)
+        val activeModel = GeminiRequestBuilder.selectBestModelForCapability(
+            configuredModel = cleanConfigured,
+            availableModels = catalog,
+            capability = GeminiCapability.IMAGE_GENERATION,
+            excludedModels = notFoundModelIds
+        )
+        recordModelUsage(ROLE_IMAGE, "رسومات القصص", cleanConfigured, activeModel)
 
-        if (cleanModel.startsWith("imagen", ignoreCase = true)) {
-            val url = GeminiRequestBuilder.imagenPredictUrl(cleanModel)
+        val prompt = "Flat, calm, modern editorial illustration suitable for teenagers depicting the Arabic story \"$title\": $storyText. Warm cream, cobalt blue, and muted terracotta palette. Strictly no text, no letters, no Arabic or English words inside the image."
+
+        if (activeModel.startsWith("imagen", ignoreCase = true)) {
+            val url = GeminiRequestBuilder.imagenPredictUrl(activeModel)
             val body = JSONObject().apply {
                 put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
                 put("parameters", JSONObject().put("sampleCount", 1).put("aspectRatio", "16:9"))
@@ -610,7 +1274,7 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                 req = GeminiRequestBuilder.buildPostRequest(url, apiKey, body),
                 callTimeoutMs = TIMEOUT_ILLUSTRATION_MS,
                 operation = "illustration",
-                modelId = cleanModel
+                modelId = activeModel
             )
             return@withContext result.mapCatching { timed ->
                 val predictions = timed.json.optJSONArray("predictions")
@@ -618,7 +1282,7 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                 if (b64.isBlank()) {
                     throw recordFailure(
                         operation = "illustration",
-                        modelId = cleanModel,
+                        modelId = activeModel,
                         code = "parse_error (empty_image)",
                         latencyMs = timed.latencyMs,
                         messageAr = "لم تُعد الخدمة صورة صالحة."
@@ -629,17 +1293,21 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
             }
         } else {
             val body = GeminiRequestBuilder.buildImageGenerateContentBody(prompt)
-            return@withContext postGenerateContent(
-                modelId = cleanModel,
+            return@withContext executeGenerateContentWithFallback(
+                roleKey = ROLE_IMAGE,
+                roleLabelAr = "رسومات القصص",
+                configuredModel = cleanConfigured,
+                capability = GeminiCapability.IMAGE_GENERATION,
                 apiKey = apiKey,
-                body = body,
                 callTimeoutMs = TIMEOUT_ILLUSTRATION_MS,
-                operation = "illustration"
+                operation = "illustration",
+                buildBodyForModel = { body }
             ).mapCatching { timed ->
+                val usedModel = timed.actualModelId.ifBlank { activeModel }
                 val b64 = extractInlineBytes(timed.json, mimePrefix = "image/")
                     ?: throw recordFailure(
                         operation = "illustration",
-                        modelId = cleanModel,
+                        modelId = usedModel,
                         code = "parse_error (missing_image_part)",
                         latencyMs = timed.latencyMs,
                         messageAr = "لم تُعد الخدمة صورة صالحة."
@@ -658,32 +1326,88 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
         voiceName: String
     ): Result<File> = withContext(Dispatchers.IO) {
         val cacheDir = File(context.filesDir, "tts_cache").apply { mkdirs() }
-        val cachedFile = File(cacheDir, "${textId}_${sentenceIndex}.wav")
-        if (cachedFile.exists() && cachedFile.length() > 44L) {
-            return@withContext Result.success(cachedFile)
+        val cleanConfigured = GeminiRequestBuilder.cleanModelId(modelId)
+        val resolvedEntry = _resolvedModels.value[ROLE_TTS]
+        val knownModel = resolvedEntry?.actualModel ?: cleanConfigured
+        // Always delete legacy unhashed <id>_<i>.wav immediately; only evict other hashed variants once actual model is known
+        if (resolvedEntry == null) {
+            cacheDir.listFiles()?.forEach { f ->
+                if (f.name == "${textId.trim()}_${sentenceIndex}.wav") {
+                    runCatching { f.delete() }
+                }
+            }
+        }
+        val initialCacheFile = GeminiRequestBuilder.resolveSentenceTtsCacheFile(
+            cacheDir = cacheDir,
+            textId = textId,
+            sentenceIndex = sentenceIndex,
+            text = text,
+            modelId = knownModel,
+            voiceName = voiceName,
+            evictStale = resolvedEntry != null
+        )
+        if (initialCacheFile.exists() && initialCacheFile.length() > 44L) {
+            return@withContext Result.success(initialCacheFile)
         }
 
-        val apiKey = requireKeyAndEnabled().getOrElse { return@withContext Result.failure(it) }
-        val body = GeminiRequestBuilder.buildTtsRequestBody(
-            text = text,
-            modelId = modelId,
-            voiceName = voiceName
-        )
+        val apiKey = requireKeyAndEnabled("sentence_tts", modelId).getOrElse {
+            return@withContext Result.failure(it)
+        }
 
-        postGenerateContent(
-            modelId = modelId,
+        val catalog = ensureModelsCatalog(apiKey, forceRefresh = false)
+        val preResolvedModel = GeminiRequestBuilder.selectBestModelForCapability(
+            configuredModel = cleanConfigured,
+            availableModels = catalog,
+            capability = GeminiCapability.TTS,
+            excludedModels = notFoundModelIds
+        )
+        recordModelUsage(ROLE_TTS, "النطق الصوتي", cleanConfigured, preResolvedModel)
+        val preResolvedCacheFile = GeminiRequestBuilder.resolveSentenceTtsCacheFile(
+            cacheDir = cacheDir,
+            textId = textId,
+            sentenceIndex = sentenceIndex,
+            text = text,
+            modelId = preResolvedModel,
+            voiceName = voiceName,
+            evictStale = true
+        )
+        if (preResolvedCacheFile.exists() && preResolvedCacheFile.length() > 44L) {
+            return@withContext Result.success(preResolvedCacheFile)
+        }
+
+        executeGenerateContentWithFallback(
+            roleKey = ROLE_TTS,
+            roleLabelAr = "النطق الصوتي",
+            configuredModel = modelId,
+            capability = GeminiCapability.TTS,
             apiKey = apiKey,
-            body = body,
             callTimeoutMs = TIMEOUT_SENTENCE_TTS_MS,
-            operation = "sentence_tts"
+            operation = "sentence_tts",
+            buildBodyForModel = { activeModel ->
+                GeminiRequestBuilder.buildTtsRequestBody(
+                    text = text,
+                    modelId = activeModel,
+                    voiceName = voiceName
+                )
+            }
         ).mapCatching { timed ->
+            val usedModel = timed.actualModelId.ifBlank { cleanConfigured }
+            val finalCacheFile = GeminiRequestBuilder.resolveSentenceTtsCacheFile(
+                cacheDir = cacheDir,
+                textId = textId,
+                sentenceIndex = sentenceIndex,
+                text = text,
+                modelId = usedModel,
+                voiceName = voiceName,
+                evictStale = true
+            )
             saveAudioResponseToWav(
                 timed = timed,
                 operation = "sentence_tts",
-                modelId = modelId,
+                modelId = usedModel,
                 cacheDir = cacheDir,
-                prefix = "${textId}_${sentenceIndex}",
-                cachedFile = cachedFile
+                prefix = finalCacheFile.nameWithoutExtension,
+                cachedFile = finalCacheFile
             )
         }
     }
@@ -698,36 +1422,387 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
             return@withContext Result.failure(IllegalArgumentException("الكلمة فارغة."))
         }
         val cacheDir = File(context.filesDir, "tts_words").apply { mkdirs() }
-        val hash = GeminiRequestBuilder.wordCacheKey(clean, modelId, voiceName)
-        val cachedFile = File(cacheDir, "w_${hash}.wav")
-        if (cachedFile.exists() && cachedFile.length() > 44L) {
-            return@withContext Result.success(cachedFile)
+        // Clean up any leftover temp or corrupt 0-byte files
+        cacheDir.listFiles()?.forEach { f ->
+            if (f.name.endsWith(".tmp") || (f.name.endsWith(".wav") && f.length() <= 44L)) {
+                runCatching { f.delete() }
+            }
         }
 
-        val apiKey = requireKeyAndEnabled().getOrElse { return@withContext Result.failure(it) }
-        val body = GeminiRequestBuilder.buildTtsRequestBody(
-            text = clean,
-            modelId = modelId,
-            voiceName = voiceName
-        )
+        val cleanConfigured = GeminiRequestBuilder.cleanModelId(modelId)
+        val knownModel = _resolvedModels.value[ROLE_TTS]?.actualModel ?: cleanConfigured
+        val initialHash = GeminiRequestBuilder.wordCacheKey(clean, knownModel, voiceName)
+        val initialCached = File(cacheDir, "w_${initialHash}.wav")
+        if (initialCached.exists() && initialCached.length() > 44L) {
+            return@withContext Result.success(initialCached)
+        }
 
-        postGenerateContent(
-            modelId = modelId,
+        val apiKey = requireKeyAndEnabled("word_tts", modelId).getOrElse {
+            return@withContext Result.failure(it)
+        }
+
+        executeGenerateContentWithFallback(
+            roleKey = ROLE_TTS,
+            roleLabelAr = "النطق الصوتي",
+            configuredModel = modelId,
+            capability = GeminiCapability.TTS,
             apiKey = apiKey,
-            body = body,
             callTimeoutMs = TIMEOUT_WORD_TTS_MS,
-            operation = "word_tts"
+            operation = "word_tts",
+            buildBodyForModel = { activeModel ->
+                GeminiRequestBuilder.buildTtsRequestBody(
+                    text = clean,
+                    modelId = activeModel,
+                    voiceName = voiceName
+                )
+            }
         ).mapCatching { timed ->
+            val usedModel = timed.actualModelId.ifBlank { cleanConfigured }
+            val finalHash = GeminiRequestBuilder.wordCacheKey(clean, usedModel, voiceName)
+            val finalCached = File(cacheDir, "w_${finalHash}.wav")
             saveAudioResponseToWav(
                 timed = timed,
                 operation = "word_tts",
-                modelId = modelId,
+                modelId = usedModel,
                 cacheDir = cacheDir,
-                prefix = "w_$hash",
-                cachedFile = cachedFile
+                prefix = "w_$finalHash",
+                cachedFile = finalCached
             )
         }
     }
+
+    override suspend fun runGeminiDiagnostics(config: GeminiModelsConfig): GeminiFullDiagnosticsReport =
+        withContext(Dispatchers.IO) {
+            val defaults = GeminiModelsConfig()
+            val textModelCfg = GeminiRequestBuilder.cleanModelId(
+                config.coachModel.trim().ifBlank { defaults.coachModel }
+            )
+            val transModelCfg = GeminiRequestBuilder.cleanModelId(
+                config.transcriptionModel.trim().ifBlank { defaults.transcriptionModel }
+            )
+            val visionModelCfg = GeminiRequestBuilder.cleanModelId(
+                config.visionModel.trim().ifBlank { defaults.visionModel }
+            )
+            val ttsModelCfg = GeminiRequestBuilder.cleanModelId(
+                config.ttsModel.trim().ifBlank { defaults.ttsModel }
+            )
+            val imageModelCfg = GeminiRequestBuilder.cleanModelId(
+                config.imageModel.trim().ifBlank { defaults.imageModel }
+            )
+
+            val apiKey = try {
+                settingsDataStore.getDecryptedApiKey()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                ""
+            }
+
+            if (apiKey.isBlank()) {
+                logDiagWarn("DIAG step=1 stage=models_list status=missing_key elapsedMs=0ms detail=no_saved_key")
+                return@withContext GeminiFullDiagnosticsReport(
+                    steps = listOf(
+                        GeminiDiagStepResult(
+                            stepNumber = 1,
+                            titleAr = "التحقّق من المفتاح المحفوظ",
+                            code = "missing_key",
+                            elapsedMs = 0L,
+                            isSuccess = false,
+                            detailAr = "لم يُحفظ مفتاح Gemini في إعدادات وليّ الأمر بعد."
+                        )
+                    )
+                )
+            }
+
+            val steps = mutableListOf<GeminiDiagStepResult>()
+
+            // Step 1: GET v1beta/models
+            notFoundModelIds.clear()
+            val listReq = GeminiRequestBuilder.buildGetRequest(GeminiRequestBuilder.modelsListUrl(), apiKey)
+            val listRes = executeJsonRequest(
+                req = listReq,
+                callTimeoutMs = TIMEOUT_CONNECTION_TEST_MS,
+                operation = "diag_models_list",
+                modelId = "v1beta/models",
+                updateGlobalLastError = false
+            )
+
+            var catalog: List<GeminiModelInfo> = emptyList()
+            listRes.fold(
+                onSuccess = { timed ->
+                    catalog = GeminiRequestBuilder.parseModelsListJson(timed.json)
+                    if (catalog.isNotEmpty()) {
+                        cachedCatalog = catalog
+                        cachedCatalogAtMs = System.currentTimeMillis()
+                    }
+                    val textExists = GeminiRequestBuilder.isModelInCatalog(textModelCfg, catalog, "generateContent")
+                    val transExists = GeminiRequestBuilder.isModelInCatalog(transModelCfg, catalog, "generateContent")
+                    val ttsExists = GeminiRequestBuilder.isModelInCatalog(ttsModelCfg, catalog, "generateContent")
+                    val imageExists = GeminiRequestBuilder.isModelInCatalog(imageModelCfg, catalog)
+
+                    val resolvedText = GeminiRequestBuilder.selectBestModelForCapability(
+                        textModelCfg, catalog, GeminiCapability.TEXT
+                    )
+                    val resolvedTrans = GeminiRequestBuilder.selectBestModelForCapability(
+                        transModelCfg, catalog, GeminiCapability.AUDIO_TRANSCRIPTION
+                    )
+                    val resolvedVision = GeminiRequestBuilder.selectBestModelForCapability(
+                        visionModelCfg, catalog, GeminiCapability.VISION
+                    )
+                    val resolvedTts = GeminiRequestBuilder.selectBestModelForCapability(
+                        ttsModelCfg, catalog, GeminiCapability.TTS
+                    )
+                    val resolvedImage = GeminiRequestBuilder.selectBestModelForCapability(
+                        imageModelCfg, catalog, GeminiCapability.IMAGE_GENERATION
+                    )
+
+                    recordModelUsage(ROLE_COACH, "المعلّم الذكي", textModelCfg, resolvedText)
+                    recordModelUsage(ROLE_TRANSCRIPTION, "تفريغ الصوت", transModelCfg, resolvedTrans)
+                    recordModelUsage(ROLE_VISION, "قراءة الورق", visionModelCfg, resolvedVision)
+                    recordModelUsage(ROLE_TTS, "النطق الصوتي", ttsModelCfg, resolvedTts)
+                    recordModelUsage(ROLE_IMAGE, "رسومات القصص", imageModelCfg, resolvedImage)
+
+                    val detail = buildString {
+                        append("إجمالي النماذج=${catalog.size} · ")
+                        append("$textModelCfg=${if (textExists) "موجود" else "غائب←$resolvedText"} · ")
+                        if (transModelCfg != textModelCfg) {
+                            append("$transModelCfg=${if (transExists) "موجود" else "غائب←$resolvedTrans"} · ")
+                        }
+                        append("$ttsModelCfg=${if (ttsExists) "موجود" else "غائب←$resolvedTts"} · ")
+                        append("$imageModelCfg=${if (imageExists) "موجود" else "غائب←$resolvedImage"}")
+                    }
+                    logDiagInfo(
+                        "DIAG step=1 stage=models_list code=HTTP_${timed.httpCode} elapsedMs=${timed.latencyMs}ms count=${catalog.size} textExists=$textExists transExists=$transExists ttsExists=$ttsExists imageExists=$imageExists body=${GeminiRequestBuilder.sanitizeForDiagLog(timed.rawBody)}"
+                    )
+                    steps.add(
+                        GeminiDiagStepResult(
+                            stepNumber = 1,
+                            titleAr = "1) GET v1beta/models",
+                            code = "HTTP ${timed.httpCode}",
+                            elapsedMs = timed.latencyMs,
+                            isSuccess = true,
+                            detailAr = detail
+                        )
+                    )
+                },
+                onFailure = { err ->
+                    val diag = (err as? GeminiCallException)?.diagnostic
+                    val code = diag?.code ?: err.javaClass.simpleName
+                    val ms = diag?.latencyMs ?: 1L
+                    val shortErr = diag?.messageAr ?: (err.message ?: "فشل الجلب")
+                    logDiagWarn(
+                        "DIAG step=1 stage=models_list code=$code elapsedMs=${ms}ms error=$shortErr"
+                    )
+                    steps.add(
+                        GeminiDiagStepResult(
+                            stepNumber = 1,
+                            titleAr = "1) GET v1beta/models",
+                            code = code,
+                            elapsedMs = ms,
+                            isSuccess = false,
+                            detailAr = shortErr
+                        )
+                    )
+                }
+            )
+
+            // Step 2: Minimal text generateContent "قل: مرحبا"
+            val textDiagRes = executeGenerateContentWithFallback(
+                roleKey = ROLE_COACH,
+                roleLabelAr = "المعلّم الذكي",
+                configuredModel = textModelCfg,
+                capability = GeminiCapability.TEXT,
+                apiKey = apiKey,
+                callTimeoutMs = TIMEOUT_CONNECTION_TEST_MS,
+                operation = "diag_text",
+                buildBodyForModel = { activeModel ->
+                    GeminiRequestBuilder.buildTextBody(
+                        prompt = GeminiRequestBuilder.DIAG_TEXT_PROMPT,
+                        modelId = activeModel
+                    )
+                }
+            )
+
+            textDiagRes.fold(
+                onSuccess = { timed ->
+                    val usedModel = timed.actualModelId.ifBlank { textModelCfg }
+                    val reply = runCatching {
+                        ensureValidTextResponse(timed, operation = "diag_text", modelId = usedModel)
+                    }.getOrElse { e ->
+                        val diag = (e as? GeminiCallException)?.diagnostic
+                        logDiagWarn(
+                            "DIAG step=2 stage=diag_text configured=$textModelCfg actual=$usedModel code=${diag?.code ?: "parse_error"} elapsedMs=${timed.latencyMs}ms body=${GeminiRequestBuilder.sanitizeForDiagLog(timed.rawBody)}"
+                        )
+                        steps.add(
+                            GeminiDiagStepResult(
+                                stepNumber = 2,
+                                titleAr = "2) توليد نص «قل: مرحبا»",
+                                code = diag?.code ?: "parse_error",
+                                elapsedMs = timed.latencyMs,
+                                isSuccess = false,
+                                detailAr = diag?.messageAr ?: "استجابة فارغة",
+                                actualModelId = usedModel
+                            )
+                        )
+                        null
+                    }
+                    if (reply != null) {
+                        val modelNote = if (!usedModel.equals(textModelCfg, ignoreCase = true)) {
+                            "النموذج الفعلي: $usedModel (بديل عن $textModelCfg) · الرد: «${reply.take(60)}»"
+                        } else {
+                            "النموذج: $usedModel · الرد: «${reply.take(60)}»"
+                        }
+                        logDiagInfo(
+                            "DIAG step=2 stage=diag_text configured=$textModelCfg actual=$usedModel code=HTTP_${timed.httpCode} elapsedMs=${timed.latencyMs}ms body=${GeminiRequestBuilder.sanitizeForDiagLog(timed.rawBody)}"
+                        )
+                        steps.add(
+                            GeminiDiagStepResult(
+                                stepNumber = 2,
+                                titleAr = "2) توليد نص «قل: مرحبا»",
+                                code = "HTTP ${timed.httpCode}",
+                                elapsedMs = timed.latencyMs,
+                                isSuccess = true,
+                                detailAr = modelNote,
+                                actualModelId = usedModel
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val diag = (err as? GeminiCallException)?.diagnostic
+                    val code = diag?.code ?: err.javaClass.simpleName
+                    val ms = diag?.latencyMs ?: 1L
+                    val usedModel = diag?.modelId ?: textModelCfg
+                    val shortErr = diag?.messageAr ?: (err.message ?: "فشل توليد النص")
+                    logDiagWarn(
+                        "DIAG step=2 stage=diag_text configured=$textModelCfg actual=$usedModel code=$code elapsedMs=${ms}ms error=$shortErr"
+                    )
+                    steps.add(
+                        GeminiDiagStepResult(
+                            stepNumber = 2,
+                            titleAr = "2) توليد نص «قل: مرحبا»",
+                            code = code,
+                            elapsedMs = ms,
+                            isSuccess = false,
+                            detailAr = "$usedModel — $shortErr",
+                            actualModelId = usedModel
+                        )
+                    )
+                }
+            )
+
+            // Step 3: 1-second silent WAV transcription (16 kHz, 16-bit mono = 32,000 zero PCM bytes)
+            val tempWav = File(context.cacheDir, "diag_silent_${System.nanoTime()}.wav")
+            try {
+                WavRecorder.writePcmAsWav(
+                    pcmBytes = ByteArray(WavRecorder.SAMPLE_RATE * 2),
+                    outFile = tempWav,
+                    sampleRate = WavRecorder.SAMPLE_RATE
+                )
+                val b64Silent = Base64.encodeToString(tempWav.readBytes(), Base64.NO_WRAP)
+                val wavPrompt = "Transcribe any Arabic speech in this audio. If silent, output nothing."
+
+                val wavDiagRes = executeGenerateContentWithFallback(
+                    roleKey = ROLE_TRANSCRIPTION,
+                    roleLabelAr = "تفريغ الصوت",
+                    configuredModel = transModelCfg,
+                    capability = GeminiCapability.AUDIO_TRANSCRIPTION,
+                    apiKey = apiKey,
+                    callTimeoutMs = TIMEOUT_CONNECTION_TEST_MS,
+                    operation = "diag_silent_wav",
+                    buildBodyForModel = { activeModel ->
+                        GeminiRequestBuilder.buildInlineMediaBody(
+                            prompt = wavPrompt,
+                            mimeType = "audio/wav",
+                            base64Data = b64Silent,
+                            modelId = activeModel
+                        )
+                    }
+                )
+
+                wavDiagRes.fold(
+                    onSuccess = { timed ->
+                        val usedModel = timed.actualModelId.ifBlank { transModelCfg }
+                        val check = runCatching {
+                            ensureValidTextResponse(
+                                timed = timed,
+                                operation = "diag_silent_wav",
+                                modelId = usedModel,
+                                allowEmptySpeech = true
+                            )
+                        }
+                        check.fold(
+                            onSuccess = { text ->
+                                val modelNote = if (!usedModel.equals(transModelCfg, ignoreCase = true)) {
+                                    "النموذج الفعلي: $usedModel (بديل عن $transModelCfg) · نجح رفع وقراءة WAV صامت (${text.take(40).ifBlank { "صمت" }})"
+                                } else {
+                                    "النموذج: $usedModel · نجح رفع وقراءة WAV صامت (${text.take(40).ifBlank { "صمت" }})"
+                                }
+                                logDiagInfo(
+                                    "DIAG step=3 stage=diag_silent_wav configured=$transModelCfg actual=$usedModel code=HTTP_${timed.httpCode} elapsedMs=${timed.latencyMs}ms body=${GeminiRequestBuilder.sanitizeForDiagLog(timed.rawBody)}"
+                                )
+                                steps.add(
+                                    GeminiDiagStepResult(
+                                        stepNumber = 3,
+                                        titleAr = "3) تفريغ WAV صامت (1 ثانية)",
+                                        code = "HTTP ${timed.httpCode}",
+                                        elapsedMs = timed.latencyMs,
+                                        isSuccess = true,
+                                        detailAr = modelNote,
+                                        actualModelId = usedModel
+                                    )
+                                )
+                            },
+                            onFailure = { e ->
+                                val diag = (e as? GeminiCallException)?.diagnostic
+                                logDiagWarn(
+                                    "DIAG step=3 stage=diag_silent_wav configured=$transModelCfg actual=$usedModel code=${diag?.code ?: "parse_error"} elapsedMs=${timed.latencyMs}ms body=${GeminiRequestBuilder.sanitizeForDiagLog(timed.rawBody)}"
+                                )
+                                steps.add(
+                                    GeminiDiagStepResult(
+                                        stepNumber = 3,
+                                        titleAr = "3) تفريغ WAV صامت (1 ثانية)",
+                                        code = diag?.code ?: "parse_error",
+                                        elapsedMs = timed.latencyMs,
+                                        isSuccess = false,
+                                        detailAr = diag?.messageAr ?: "استجابة غير صالحة",
+                                        actualModelId = usedModel
+                                    )
+                                )
+                            }
+                        )
+                    },
+                    onFailure = { err ->
+                        val diag = (err as? GeminiCallException)?.diagnostic
+                        val code = diag?.code ?: err.javaClass.simpleName
+                        val ms = diag?.latencyMs ?: 1L
+                        val usedModel = diag?.modelId ?: transModelCfg
+                        val shortErr = diag?.messageAr ?: (err.message ?: "فشل تفريغ WAV")
+                        logDiagWarn(
+                            "DIAG step=3 stage=diag_silent_wav configured=$transModelCfg actual=$usedModel code=$code elapsedMs=${ms}ms error=$shortErr"
+                        )
+                        steps.add(
+                            GeminiDiagStepResult(
+                                stepNumber = 3,
+                                titleAr = "3) تفريغ WAV صامت (1 ثانية)",
+                                code = code,
+                                elapsedMs = ms,
+                                isSuccess = false,
+                                detailAr = "$usedModel — $shortErr",
+                                actualModelId = usedModel
+                            )
+                        )
+                    }
+                )
+            } finally {
+                runCatching { tempWav.delete() }
+            }
+
+            GeminiFullDiagnosticsReport(
+                steps = steps,
+                resolvedModels = _resolvedModels.value.values.toList()
+            )
+        }
 
     private fun ensureValidTextResponse(
         timed: TimedJsonResponse,
@@ -746,7 +1821,8 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                 modelId = modelId,
                 code = "parse_error ($detail)",
                 latencyMs = timed.latencyMs,
-                messageAr = "لم يُرجع النموذج استجابة صالحة."
+                messageAr = "لم يُرجع النموذج استجابة صالحة.",
+                rawDetailForLog = timed.rawBody
             )
         }
         val text = extractText(timed.json).trim()
@@ -758,7 +1834,8 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                 modelId = modelId,
                 code = "parse_error ($detail)",
                 latencyMs = timed.latencyMs,
-                messageAr = "لم يُرجع النموذج نصًا."
+                messageAr = "لم يُرجع النموذج نصًا.",
+                rawDetailForLog = timed.rawBody
             )
         }
         return text
@@ -778,7 +1855,8 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                 modelId = modelId,
                 code = "parse_error (missing_audio_part)",
                 latencyMs = timed.latencyMs,
-                messageAr = "الصوت غير متاح من النموذج المحدد."
+                messageAr = "الصوت غير متاح من النموذج المحدد.",
+                rawDetailForLog = timed.rawBody
             )
         val b64 = part.optString("data")
         if (b64.isBlank()) {
@@ -826,17 +1904,25 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
 
     private enum class ProbeKind { TEXT, IMAGE_META, TTS }
 
-    private data class ModelProbe(val kind: ProbeKind, val modelId: String)
+    private data class ModelProbe(
+        val kind: ProbeKind,
+        val modelId: String,
+        val roleKey: String,
+        val roleLabelAr: String
+    )
 
     override suspend fun testModelsConnection(config: GeminiModelsConfig): List<ModelConnectionResult> =
         withContext(Dispatchers.IO) {
             val defaults = GeminiModelsConfig()
-            val textModels = listOf(
-                config.transcriptionModel.trim().ifBlank { defaults.transcriptionModel },
-                config.coachModel.trim().ifBlank { defaults.coachModel },
+            val transId = GeminiRequestBuilder.cleanModelId(
+                config.transcriptionModel.trim().ifBlank { defaults.transcriptionModel }
+            )
+            val coachId = GeminiRequestBuilder.cleanModelId(
+                config.coachModel.trim().ifBlank { defaults.coachModel }
+            )
+            val visionId = GeminiRequestBuilder.cleanModelId(
                 config.visionModel.trim().ifBlank { defaults.visionModel }
-            ).map { GeminiRequestBuilder.cleanModelId(it) }.distinct()
-
+            )
             val imageModel = GeminiRequestBuilder.cleanModelId(
                 config.imageModel.trim().ifBlank { defaults.imageModel }
             )
@@ -846,10 +1932,16 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
             val voice = config.ttsVoice.trim().ifBlank { defaults.ttsVoice }
 
             val probes = buildList {
-                textModels.forEach { add(ModelProbe(ProbeKind.TEXT, it)) }
-                add(ModelProbe(ProbeKind.IMAGE_META, imageModel))
-                add(ModelProbe(ProbeKind.TTS, ttsModel))
-            }.distinct()
+                add(ModelProbe(ProbeKind.TEXT, transId, ROLE_TRANSCRIPTION, "تفريغ الصوت"))
+                if (coachId != transId) {
+                    add(ModelProbe(ProbeKind.TEXT, coachId, ROLE_COACH, "المعلّم الذكي"))
+                }
+                if (visionId != transId && visionId != coachId) {
+                    add(ModelProbe(ProbeKind.TEXT, visionId, ROLE_VISION, "قراءة الورق"))
+                }
+                add(ModelProbe(ProbeKind.IMAGE_META, imageModel, ROLE_IMAGE, "رسومات القصص"))
+                add(ModelProbe(ProbeKind.TTS, ttsModel, ROLE_TTS, "النطق الصوتي"))
+            }
 
             val apiKey = try {
                 settingsDataStore.getDecryptedApiKey()
@@ -870,42 +1962,73 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                 }
             }
 
+            notFoundModelIds.clear()
+            val catalog = ensureModelsCatalog(apiKey, forceRefresh = true)
+            // Also keep coach/vision mappings updated when they share the same configured ID as transcription
+            val resolvedTrans = GeminiRequestBuilder.selectBestModelForCapability(
+                transId, catalog, GeminiCapability.AUDIO_TRANSCRIPTION
+            )
+            recordModelUsage(ROLE_TRANSCRIPTION, "تفريغ الصوت", transId, resolvedTrans)
+            recordModelUsage(
+                ROLE_COACH,
+                "المعلّم الذكي",
+                coachId,
+                GeminiRequestBuilder.selectBestModelForCapability(coachId, catalog, GeminiCapability.TEXT)
+            )
+            recordModelUsage(
+                ROLE_VISION,
+                "قراءة الورق",
+                visionId,
+                GeminiRequestBuilder.selectBestModelForCapability(visionId, catalog, GeminiCapability.VISION)
+            )
+
             coroutineScope {
                 probes.map { probe ->
                     async {
-                        runSingleProbe(probe, apiKey, voice)
+                        runSingleProbe(probe, apiKey, voice, catalog)
                     }
                 }.awaitAll()
             }
         }
 
-    private fun runSingleProbe(
+    private suspend fun runSingleProbe(
         probe: ModelProbe,
         apiKey: String,
-        voiceName: String
+        voiceName: String,
+        catalog: List<GeminiModelInfo>
     ): ModelConnectionResult {
         return try {
             when (probe.kind) {
                 ProbeKind.TEXT -> {
-                    val body = GeminiRequestBuilder.buildTextBody(
-                        prompt = GeminiRequestBuilder.CONNECTION_TEST_TEXT_PROMPT,
-                        modelId = probe.modelId
-                    )
-                    postGenerateContent(
-                        modelId = probe.modelId,
+                    executeGenerateContentWithFallback(
+                        roleKey = probe.roleKey,
+                        roleLabelAr = probe.roleLabelAr,
+                        configuredModel = probe.modelId,
+                        capability = GeminiCapability.TEXT,
                         apiKey = apiKey,
-                        body = body,
                         callTimeoutMs = TIMEOUT_CONNECTION_TEST_MS,
-                        operation = "probe_text"
+                        operation = "probe_text",
+                        buildBodyForModel = { activeModel ->
+                            GeminiRequestBuilder.buildTextBody(
+                                prompt = GeminiRequestBuilder.CONNECTION_TEST_TEXT_PROMPT,
+                                modelId = activeModel
+                            )
+                        }
                     ).fold(
                         onSuccess = { timed ->
+                            val actual = timed.actualModelId.ifBlank { probe.modelId }
                             val hasCandidates = (timed.json.optJSONArray("candidates")?.length() ?: 0) > 0
                             if (hasCandidates) {
-                                ModelConnectionResult(modelId = probe.modelId, isWorking = true)
+                                ModelConnectionResult(
+                                    modelId = probe.modelId,
+                                    isWorking = true,
+                                    actualModelId = actual,
+                                    didFallback = !actual.equals(probe.modelId, ignoreCase = true)
+                                )
                             } else {
                                 recordFailure(
                                     operation = "probe_text",
-                                    modelId = probe.modelId,
+                                    modelId = actual,
                                     code = "parse_error (no_candidates)",
                                     latencyMs = timed.latencyMs,
                                     messageAr = "لم يُرجع النموذج استجابة صالحة."
@@ -913,7 +2036,8 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                                 ModelConnectionResult(
                                     modelId = probe.modelId,
                                     isWorking = false,
-                                    errorAr = "لم يُرجع النموذج استجابة صالحة."
+                                    errorAr = "لم يُرجع النموذج استجابة صالحة.",
+                                    actualModelId = actual
                                 )
                             }
                         },
@@ -928,21 +2052,33 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                 }
 
                 ProbeKind.IMAGE_META -> {
-                    val url = GeminiRequestBuilder.modelGetUrl(probe.modelId)
+                    val targetModel = GeminiRequestBuilder.selectBestModelForCapability(
+                        configuredModel = probe.modelId,
+                        availableModels = catalog,
+                        capability = GeminiCapability.IMAGE_GENERATION,
+                        excludedModels = notFoundModelIds
+                    )
+                    recordModelUsage(probe.roleKey, probe.roleLabelAr, probe.modelId, targetModel)
+                    val url = GeminiRequestBuilder.modelGetUrl(targetModel)
                     val req = GeminiRequestBuilder.buildGetRequest(url, apiKey)
                     executeJsonRequest(
                         req = req,
                         callTimeoutMs = TIMEOUT_CONNECTION_TEST_MS,
                         operation = "probe_image",
-                        modelId = probe.modelId
+                        modelId = targetModel
                     ).fold(
                         onSuccess = { timed ->
                             if (timed.json.optString("name").isNotBlank()) {
-                                ModelConnectionResult(modelId = probe.modelId, isWorking = true)
+                                ModelConnectionResult(
+                                    modelId = probe.modelId,
+                                    isWorking = true,
+                                    actualModelId = targetModel,
+                                    didFallback = !targetModel.equals(probe.modelId, ignoreCase = true)
+                                )
                             } else {
                                 recordFailure(
                                     operation = "probe_image",
-                                    modelId = probe.modelId,
+                                    modelId = targetModel,
                                     code = "parse_error (missing_model_name)",
                                     latencyMs = timed.latencyMs,
                                     messageAr = "تعذّر التحقق من بيانات النموذج."
@@ -950,7 +2086,8 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                                 ModelConnectionResult(
                                     modelId = probe.modelId,
                                     isWorking = false,
-                                    errorAr = "تعذّر التحقق من بيانات النموذج."
+                                    errorAr = "تعذّر التحقق من بيانات النموذج.",
+                                    actualModelId = targetModel
                                 )
                             }
                         },
@@ -958,33 +2095,44 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                             ModelConnectionResult(
                                 modelId = probe.modelId,
                                 isWorking = false,
-                                errorAr = err.message ?: "تعذّر الوصول للنموذج المحدد."
+                                errorAr = err.message ?: "تعذّر الوصول للنموذج المحدد.",
+                                actualModelId = targetModel
                             )
                         }
                     )
                 }
 
                 ProbeKind.TTS -> {
-                    val body = GeminiRequestBuilder.buildTtsRequestBody(
-                        text = GeminiRequestBuilder.CONNECTION_TEST_TTS_WORD,
-                        modelId = probe.modelId,
-                        voiceName = voiceName
-                    )
-                    postGenerateContent(
-                        modelId = probe.modelId,
+                    executeGenerateContentWithFallback(
+                        roleKey = probe.roleKey,
+                        roleLabelAr = probe.roleLabelAr,
+                        configuredModel = probe.modelId,
+                        capability = GeminiCapability.TTS,
                         apiKey = apiKey,
-                        body = body,
                         callTimeoutMs = TIMEOUT_CONNECTION_TEST_MS,
-                        operation = "probe_tts"
+                        operation = "probe_tts",
+                        buildBodyForModel = { activeModel ->
+                            GeminiRequestBuilder.buildTtsRequestBody(
+                                text = GeminiRequestBuilder.CONNECTION_TEST_TTS_WORD,
+                                modelId = activeModel,
+                                voiceName = voiceName
+                            )
+                        }
                     ).fold(
                         onSuccess = { timed ->
+                            val actual = timed.actualModelId.ifBlank { probe.modelId }
                             val audioPart = findInlineDataPart(timed.json, mimePrefix = "audio/")
                             if (audioPart != null && audioPart.optString("data").isNotBlank()) {
-                                ModelConnectionResult(modelId = probe.modelId, isWorking = true)
+                                ModelConnectionResult(
+                                    modelId = probe.modelId,
+                                    isWorking = true,
+                                    actualModelId = actual,
+                                    didFallback = !actual.equals(probe.modelId, ignoreCase = true)
+                                )
                             } else {
                                 recordFailure(
                                     operation = "probe_tts",
-                                    modelId = probe.modelId,
+                                    modelId = actual,
                                     code = "parse_error (missing_audio_part)",
                                     latencyMs = timed.latencyMs,
                                     messageAr = "الصوت غير متاح من النموذج المحدد."
@@ -992,7 +2140,8 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                                 ModelConnectionResult(
                                     modelId = probe.modelId,
                                     isWorking = false,
-                                    errorAr = "الصوت غير متاح من النموذج المحدد."
+                                    errorAr = "الصوت غير متاح من النموذج المحدد.",
+                                    actualModelId = actual
                                 )
                             }
                         },
@@ -1008,7 +2157,8 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            logDiagWarn("FAIL stage=probe model=${probe.modelId} status=${t.javaClass.simpleName} elapsedMs=1ms detail=${t.message}")
             ModelConnectionResult(
                 modelId = probe.modelId,
                 isWorking = false,
@@ -1017,7 +2167,7 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
         }
     }
 
-    private fun postGenerateContent(
+    private suspend fun postGenerateContent(
         modelId: String,
         apiKey: String,
         body: JSONObject,
@@ -1029,96 +2179,154 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
         return executeJsonRequest(req, callTimeoutMs, operation, modelId)
     }
 
-    private fun executeJsonRequest(
+    private suspend fun awaitRawHttpResponse(call: Call): RawHttpResponse =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                runCatching { call.cancel() }
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (!cont.isActive) return
+                    cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val raw = try {
+                        response.use { resp ->
+                            RawHttpResponse(
+                                code = resp.code,
+                                isSuccessful = resp.isSuccessful,
+                                body = resp.body?.string().orEmpty()
+                            )
+                        }
+                    } catch (t: Throwable) {
+                        if (cont.isActive) cont.resumeWithException(t)
+                        return
+                    }
+                    if (cont.isActive) {
+                        cont.resume(raw)
+                    }
+                }
+            })
+        }
+
+    private suspend fun executeJsonRequest(
         req: Request,
         callTimeoutMs: Long,
         operation: String,
-        modelId: String
+        modelId: String,
+        updateGlobalLastError: Boolean = true
     ): Result<TimedJsonResponse> {
         val startNs = System.nanoTime()
         fun elapsedMs(): Long = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
 
+        fun fail(
+            code: String,
+            latency: Long,
+            messageAr: String,
+            rawDetail: String? = null,
+            cause: Throwable? = null
+        ): Result<TimedJsonResponse> {
+            return if (updateGlobalLastError) {
+                Result.failure(
+                    recordFailure(
+                        operation = operation,
+                        modelId = modelId,
+                        code = code,
+                        latencyMs = latency,
+                        messageAr = messageAr,
+                        rawDetailForLog = rawDetail,
+                        cause = cause
+                    )
+                )
+            } else {
+                val cleanModel = GeminiRequestBuilder.cleanModelId(modelId).ifBlank { "models" }
+                val errClass = cause?.javaClass?.simpleName
+                val statusSummary = if (errClass != null && !code.contains(errClass)) "$code/$errClass" else code
+                logDiagWarn(
+                    "FAIL stage=$operation model=$cleanModel status=$statusSummary elapsedMs=${latency}ms detail=${GeminiRequestBuilder.sanitizeForDiagLog(rawDetail ?: cause?.message ?: messageAr)}"
+                )
+                val diag = GeminiDiagnosticError(
+                    operation = operation,
+                    modelId = cleanModel,
+                    code = code,
+                    latencyMs = latency,
+                    messageAr = messageAr
+                )
+                Result.failure(GeminiCallException(diag, cause))
+            }
+        }
+
         return try {
             val callClient = clientForTimeout(callTimeoutMs)
-            callClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                val latency = elapsedMs()
-                if (!resp.isSuccessful) {
-                    val apiStatus = runCatching {
-                        JSONObject(raw).optJSONObject("error")?.optString("status")
-                    }.getOrNull()?.takeIf { it.isNotBlank() }
-                    val code = if (apiStatus != null) "HTTP ${resp.code} ($apiStatus)" else "HTTP ${resp.code}"
-                    val friendly = when (resp.code) {
-                        400, 404 -> "تعذّر الوصول للنموذج المحدد (${resp.code})."
-                        401, 403 -> "مفتاح Gemini غير صالح أو تنقصه الصلاحية (${resp.code})."
-                        429 -> "تم تجاوز حد الاستخدام المؤقت (429)."
-                        else -> "الخدمة الذكية مشغولة حاليًا (${resp.code})."
-                    }
-                    return Result.failure(
-                        recordFailure(operation, modelId, code, latency, friendly)
-                    )
+            val rawResp = awaitRawHttpResponse(callClient.newCall(req))
+            val latency = elapsedMs()
+            if (!rawResp.isSuccessful) {
+                val apiStatus = runCatching {
+                    JSONObject(rawResp.body).optJSONObject("error")?.optString("status")
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                val code = if (apiStatus != null) "HTTP ${rawResp.code} ($apiStatus)" else "HTTP ${rawResp.code}"
+                val friendly = when (rawResp.code) {
+                    400, 404 -> "تعذّر الوصول للنموذج المحدد (${rawResp.code})."
+                    401, 403 -> "مفتاح Gemini غير صالح أو تنقصه الصلاحية (${rawResp.code})."
+                    429 -> "تم تجاوز حد الاستخدام المؤقت (429)."
+                    else -> "الخدمة الذكية مشغولة حاليًا (${rawResp.code})."
                 }
-                val parsedJson = try {
-                    JSONObject(raw)
-                } catch (je: JSONException) {
-                    return Result.failure(
-                        recordFailure(
-                            operation = operation,
-                            modelId = modelId,
-                            code = "parse_error (invalid_json)",
-                            latencyMs = latency,
-                            messageAr = "تعذّر قراءة استجابة الخدمة الذكية.",
-                            cause = je
-                        )
-                    )
-                }
-                Result.success(TimedJsonResponse(parsedJson, latency))
+                return fail(code, latency, friendly, rawDetail = rawResp.body)
             }
+            val parsedJson = try {
+                JSONObject(rawResp.body)
+            } catch (je: JSONException) {
+                return fail(
+                    code = "parse_error (invalid_json)",
+                    latency = latency,
+                    messageAr = "تعذّر قراءة استجابة الخدمة الذكية.",
+                    rawDetail = rawResp.body,
+                    cause = je
+                )
+            }
+            Result.success(
+                TimedJsonResponse(
+                    json = parsedJson,
+                    latencyMs = latency,
+                    httpCode = rawResp.code,
+                    rawBody = rawResp.body,
+                    actualModelId = GeminiRequestBuilder.cleanModelId(modelId)
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: SocketTimeoutException) {
-            Result.failure(
-                recordFailure(
-                    operation = operation,
-                    modelId = modelId,
-                    code = "timeout",
-                    latencyMs = elapsedMs(),
-                    messageAr = "انتهت مهلة الاتصال بالخدمة الذكية.",
-                    cause = e
-                )
+            fail(
+                code = "timeout",
+                latency = elapsedMs(),
+                messageAr = "انتهت مهلة الاتصال بالخدمة الذكية.",
+                rawDetail = "SocketTimeoutException: ${e.message}",
+                cause = e
             )
         } catch (e: InterruptedIOException) {
-            Result.failure(
-                recordFailure(
-                    operation = operation,
-                    modelId = modelId,
-                    code = "timeout",
-                    latencyMs = elapsedMs(),
-                    messageAr = "انتهت مهلة الاتصال بالخدمة الذكية.",
-                    cause = e
-                )
+            fail(
+                code = "timeout",
+                latency = elapsedMs(),
+                messageAr = "انتهت مهلة الاتصال بالخدمة الذكية.",
+                rawDetail = "InterruptedIOException: ${e.message ?: "callTimeout"} (cause=${e.cause?.message})",
+                cause = e
             )
         } catch (e: IOException) {
-            Result.failure(
-                recordFailure(
-                    operation = operation,
-                    modelId = modelId,
-                    code = "network (${e.javaClass.simpleName})",
-                    latencyMs = elapsedMs(),
-                    messageAr = "لا يتوفر اتصال بالإنترنت.",
-                    cause = e
-                )
+            fail(
+                code = "network (${e.javaClass.simpleName})",
+                latency = elapsedMs(),
+                messageAr = "لا يتوفر اتصال بالإنترنت.",
+                rawDetail = "${e.javaClass.simpleName}: ${e.message}",
+                cause = e
             )
         } catch (e: Exception) {
-            Result.failure(
-                recordFailure(
-                    operation = operation,
-                    modelId = modelId,
-                    code = "error (${e.javaClass.simpleName})",
-                    latencyMs = elapsedMs(),
-                    messageAr = "تعذّر الاتصال بالخدمة الذكية حاليًا.",
-                    cause = e
-                )
+            fail(
+                code = "error (${e.javaClass.simpleName})",
+                latency = elapsedMs(),
+                messageAr = "تعذّر الاتصال بالخدمة الذكية حاليًا.",
+                rawDetail = "${e.javaClass.simpleName}: ${e.message}",
+                cause = e
             )
         }
     }
@@ -1156,7 +2364,15 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
     }
 
     companion object {
-        const val CONNECT_TIMEOUT_MS = 15_000L
+        const val DIAG_LOG_TAG = "QiraaDiag"
+        const val ROLE_TRANSCRIPTION = "transcription"
+        const val ROLE_COACH = "coach"
+        const val ROLE_VISION = "vision"
+        const val ROLE_IMAGE = "image"
+        const val ROLE_TTS = "tts"
+
+        const val CONNECT_TIMEOUT_MS = 6_000L
+        const val TIMEOUT_MODELS_LIST_MS = 12_000L
         const val TIMEOUT_TRANSCRIPTION_MS = 45_000L
         const val TIMEOUT_TEACHER_NOTE_MS = 30_000L
         const val TIMEOUT_SENTENCE_TTS_MS = 40_000L
@@ -1164,6 +2380,7 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
         const val TIMEOUT_PARENT_SUMMARY_MS = 60_000L
         const val TIMEOUT_CONNECTION_TEST_MS = 20_000L
         const val TIMEOUT_ILLUSTRATION_MS = 60_000L
+        private const val CATALOG_TTL_MS = 10 * 60 * 1000L
     }
 }
 

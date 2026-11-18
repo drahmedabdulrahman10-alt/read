@@ -1,19 +1,28 @@
 package com.example.data.ai
 
+import com.example.data.speech.AudioPlayer
 import com.example.domain.model.GeminiModelsConfig
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class GeminiRequestBuilderTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun `urls never embed key query parameter and requests use x-goog-api-key header`() {
@@ -199,5 +208,217 @@ class GeminiRequestBuilderTest {
                 .getJSONObject("thinkingConfig")
                 .getString("thinkingLevel")
         )
+    }
+
+    @Test
+    fun `sentence TTS illustration and bundled caches change key on text voice or model edit and delete stale entries`() {
+        val oldWorkshopText = "دَخَلَ خَالِدٌ مَرْسَمَ المَدْرَسَةِ."
+        val newWorkshopText = "دَخَلَ خَالِدٌ غُرْفَةَ الرَّسْمِ."
+
+        val keyOldText = GeminiRequestBuilder.sentenceTtsCacheKey(
+            textId = "level1_workshop",
+            sentenceIndex = 0,
+            text = oldWorkshopText,
+            modelId = "gemini-3.8-flash-tts",
+            voiceName = "Vindemiatrix"
+        )
+        val keyNewText = GeminiRequestBuilder.sentenceTtsCacheKey(
+            textId = "level1_workshop",
+            sentenceIndex = 0,
+            text = newWorkshopText,
+            modelId = "gemini-3.8-flash-tts",
+            voiceName = "Vindemiatrix"
+        )
+        val keyDifferentVoice = GeminiRequestBuilder.sentenceTtsCacheKey(
+            textId = "level1_workshop",
+            sentenceIndex = 0,
+            text = newWorkshopText,
+            modelId = "gemini-3.8-flash-tts",
+            voiceName = "Aoede"
+        )
+        val keyDifferentModel = GeminiRequestBuilder.sentenceTtsCacheKey(
+            textId = "level1_workshop",
+            sentenceIndex = 0,
+            text = newWorkshopText,
+            modelId = "gemini-2.5-flash-preview-tts",
+            voiceName = "Vindemiatrix"
+        )
+
+        assertNotEquals(keyOldText, keyNewText)
+        assertNotEquals(keyNewText, keyDifferentVoice)
+        assertNotEquals(keyNewText, keyDifferentModel)
+
+        val ttsCacheDir = tempFolder.newFolder("tts_cache")
+        val legacyFile = File(ttsCacheDir, "level1_workshop_0.wav").apply { writeBytes(ByteArray(128) { 1 }) }
+        val staleHashedFile = File(ttsCacheDir, "$keyOldText.wav").apply { writeBytes(ByteArray(128) { 2 }) }
+        val otherStoryKey = GeminiRequestBuilder.sentenceTtsCacheKey(
+            textId = "level1_goal",
+            sentenceIndex = 0,
+            text = "ذَهَبَ سَامِي إِلَى المَلْعَبِ.",
+            modelId = "gemini-3.8-flash-tts",
+            voiceName = "Vindemiatrix"
+        )
+        val otherStoryFile = File(ttsCacheDir, "$otherStoryKey.wav").apply { writeBytes(ByteArray(128) { 3 }) }
+
+        val resolvedNew = GeminiRequestBuilder.resolveSentenceTtsCacheFile(
+            cacheDir = ttsCacheDir,
+            textId = "level1_workshop",
+            sentenceIndex = 0,
+            text = newWorkshopText,
+            modelId = "gemini-3.8-flash-tts",
+            voiceName = "Vindemiatrix",
+            evictStale = true
+        )
+
+        assertEquals("$keyNewText.wav", resolvedNew.name)
+        assertFalse("Legacy unhashed WAV must be deleted", legacyFile.exists())
+        assertFalse("Old-text hashed WAV must be deleted", staleHashedFile.exists())
+        assertTrue("Other story hashed WAV must remain untouched", otherStoryFile.exists())
+
+        // Illustration cache also hashes title + storyText + model and evicts legacy <id>.png
+        val illustDir = tempFolder.newFolder("illustrations")
+        val legacyIllust = File(illustDir, "level1_workshop.png").apply { writeBytes(ByteArray(64) { 7 }) }
+        val resolvedIllust = GeminiRequestBuilder.resolveIllustrationCacheFile(
+            cacheDir = illustDir,
+            textId = "level1_workshop",
+            title = "فِي غُرْفَةِ الرَّسْمِ",
+            storyText = newWorkshopText,
+            modelId = "gemini-nano-banana-2.1",
+            evictStale = true
+        )
+        assertFalse("Legacy unhashed illustration PNG must be deleted", legacyIllust.exists())
+        assertNotEquals("level1_workshop.png", resolvedIllust.name)
+
+        // Bundled compressed-asset fallback cache also hashes content bytes and evicts stale files
+        val bundledDir = tempFolder.newFolder("bundled_audio")
+        val legacyBundled = File(bundledDir, "content_level1_workshop_s0.m4a").apply {
+            writeBytes(byteArrayOf(1, 2, 3))
+        }
+        val v1Bundled = AudioPlayer.resolveBundledAudioCacheFile(
+            cacheDir = bundledDir,
+            assetPath = "content/level1_workshop/s0.m4a",
+            bytes = byteArrayOf(10, 20, 30, 40)
+        )
+        assertFalse(legacyBundled.exists())
+        assertTrue(v1Bundled.exists())
+        val v2Bundled = AudioPlayer.resolveBundledAudioCacheFile(
+            cacheDir = bundledDir,
+            assetPath = "content/level1_workshop/s0.m4a",
+            bytes = byteArrayOf(50, 60, 70, 80)
+        )
+        assertFalse(v1Bundled.exists())
+        assertTrue(v2Bundled.exists())
+        assertNotEquals(v1Bundled.name, v2Bundled.name)
+    }
+
+    @Test
+    fun `model fallback selection picks best available flash model when configured model is absent or 404`() {
+        val modelsPayload = JSONObject().put(
+            "models",
+            JSONArray()
+                .put(
+                    JSONObject()
+                        .put("name", "models/text-embedding-004")
+                        .put("supportedGenerationMethods", JSONArray().put("embedContent"))
+                )
+                .put(
+                    JSONObject()
+                        .put("name", "models/gemini-2.5-flash-native-audio-dialog")
+                        .put("supportedGenerationMethods", JSONArray().put("bidiGenerateContent"))
+                )
+                .put(
+                    JSONObject()
+                        .put("name", "models/gemini-2.0-flash")
+                        .put("supportedGenerationMethods", JSONArray().put("generateContent"))
+                )
+                .put(
+                    JSONObject()
+                        .put("name", "models/gemini-2.5-flash-lite")
+                        .put("supportedGenerationMethods", JSONArray().put("generateContent"))
+                )
+                .put(
+                    JSONObject()
+                        .put("name", "models/gemini-2.5-flash-exp")
+                        .put("supportedGenerationMethods", JSONArray().put("generateContent"))
+                )
+                .put(
+                    JSONObject()
+                        .put("name", "models/gemini-2.5-flash")
+                        .put("supportedGenerationMethods", JSONArray().put("generateContent"))
+                )
+                .put(
+                    JSONObject()
+                        .put("name", "models/gemini-2.5-pro")
+                        .put("supportedGenerationMethods", JSONArray().put("generateContent"))
+                )
+                .put(
+                    JSONObject()
+                        .put("name", "models/gemini-2.5-flash-preview-tts")
+                        .put("supportedGenerationMethods", JSONArray().put("generateContent"))
+                )
+                .put(
+                    JSONObject()
+                        .put("name", "models/gemini-2.5-flash-image-preview")
+                        .put("supportedGenerationMethods", JSONArray().put("generateContent"))
+                )
+        )
+
+        val catalog = GeminiRequestBuilder.parseModelsListJson(modelsPayload)
+        assertEquals(9, catalog.size)
+        assertFalse(GeminiRequestBuilder.isModelInCatalog("gemini-4-hydrogen", catalog, "generateContent"))
+        assertTrue(GeminiRequestBuilder.isModelInCatalog("gemini-2.5-flash", catalog, "generateContent"))
+
+        // Absent configured model -> picks best stable flash generateContent model (gemini-2.5-flash)
+        val fallbackText = GeminiRequestBuilder.selectBestModelForCapability(
+            configuredModel = "gemini-4-hydrogen",
+            availableModels = catalog,
+            capability = GeminiCapability.TEXT
+        )
+        assertEquals("gemini-2.5-flash", fallbackText)
+
+        val fallbackTranscribe = GeminiRequestBuilder.selectBestModelForCapability(
+            configuredModel = "gemini-4-hydrogen",
+            availableModels = catalog,
+            capability = GeminiCapability.AUDIO_TRANSCRIPTION
+        )
+        assertEquals("gemini-2.5-flash", fallbackTranscribe)
+
+        // If configured model IS present in catalog, keep it as-is
+        val keptPresent = GeminiRequestBuilder.selectBestModelForCapability(
+            configuredModel = "models/gemini-2.5-pro",
+            availableModels = catalog,
+            capability = GeminiCapability.TEXT
+        )
+        assertEquals("gemini-2.5-pro", keptPresent)
+
+        // If gemini-2.5-flash returned 404 (excluded), falls back to next best non-exp flash (gemini-2.0-flash)
+        val after404 = GeminiRequestBuilder.selectBestModelForCapability(
+            configuredModel = "gemini-2.5-flash",
+            availableModels = catalog,
+            capability = GeminiCapability.TEXT,
+            excludedModels = setOf("gemini-2.5-flash")
+        )
+        assertEquals("gemini-2.0-flash", after404)
+
+        // TTS fallback picks flash TTS model
+        val fallbackTts = GeminiRequestBuilder.selectBestModelForCapability(
+            configuredModel = "gemini-3.8-flash-tts",
+            availableModels = catalog,
+            capability = GeminiCapability.TTS
+        )
+        assertEquals("gemini-2.5-flash-preview-tts", fallbackTts)
+
+        // Image fallback picks available image model
+        val fallbackImage = GeminiRequestBuilder.selectBestModelForCapability(
+            configuredModel = "gemini-nano-banana-2.1",
+            availableModels = catalog,
+            capability = GeminiCapability.IMAGE_GENERATION
+        )
+        assertEquals("gemini-2.5-flash-image-preview", fallbackImage)
+
+        // Diagnostic log sanitizer truncates to 300 chars
+        val longBody = "x".repeat(450)
+        val truncated = GeminiRequestBuilder.sanitizeForDiagLog(longBody)
+        assertTrue(truncated.length <= 301)
     }
 }

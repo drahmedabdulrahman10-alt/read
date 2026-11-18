@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.example.data.ai.GeminiRequestBuilder
 import com.example.data.local.db.TextProgressEntity
 import com.example.domain.model.DictationInputMethod
 import com.example.domain.model.DictationMode
@@ -169,6 +170,7 @@ fun HomeScreen(
                             progressMap = state.progressMap,
                             bundledCoverUris = state.bundledCoverUris,
                             illustrationsDir = File(context.filesDir, "illustrations"),
+                            imageModel = state.imageModel,
                             onSelectTab = { tab -> viewModel.selectTab(level, tab) },
                             onOpenReading = onOpenReading,
                             isDictationModeUnlocked = { textId, mode ->
@@ -301,6 +303,7 @@ private fun LevelPathCard(
     progressMap: Map<String, TextProgressEntity>,
     bundledCoverUris: Map<String, String>,
     illustrationsDir: File,
+    imageModel: String,
     onSelectTab: (LevelTab) -> Unit,
     onOpenReading: (String) -> Unit,
     isDictationModeUnlocked: (String, DictationMode) -> Boolean,
@@ -423,7 +426,14 @@ private fun LevelPathCard(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         texts.forEach { text ->
                             val progress = progressMap[text.id]
-                            val cachedFile = File(illustrationsDir, "${text.id}.png")
+                            val cachedFile = GeminiRequestBuilder.resolveIllustrationCacheFile(
+                                cacheDir = illustrationsDir,
+                                textId = text.id,
+                                title = text.title,
+                                storyText = text.fullText,
+                                modelId = imageModel,
+                                evictStale = false
+                            )
                             val hasCachedIllust = cachedFile.exists() && cachedFile.length() > 0L
                             val coverModel: Any? = bundledCoverUris[text.id]
                                 ?: cachedFile.takeIf { hasCachedIllust }

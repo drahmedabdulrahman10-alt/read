@@ -8,6 +8,7 @@ import com.example.data.local.AppRepository
 import com.example.data.local.db.TextProgressEntity
 import com.example.data.local.prefs.SettingsDataStore
 import com.example.domain.model.DictationMode
+import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.MasteryConfig
 import com.example.domain.model.StoryText
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +32,7 @@ data class HomeUiState(
     val todayMinutes: Int = 0,
     val dailyGoalMinutes: Int = MasteryConfig.DAILY_GOAL_MINUTES,
     val showOptionalAiCard: Boolean = false,
+    val imageModel: String = GeminiModelsConfig().imageModel,
     val selectedTabByLevel: Map<Int, LevelTab> = emptyMap()
 )
 
@@ -70,6 +72,7 @@ class HomeViewModel(
             unlockedLevels = unlockedLevels,
             todayMinutes = todayMinutes,
             showOptionalAiCard = (!settings.hasApiKey || !settings.aiEnabled) && !settings.aiHintDismissed,
+            imageModel = settings.modelsConfig.imageModel,
             selectedTabByLevel = tabs
         )
     }.stateIn(

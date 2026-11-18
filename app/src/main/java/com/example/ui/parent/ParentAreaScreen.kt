@@ -847,12 +847,23 @@ private fun ParentSettingsContent(
                                     )
                                     if (res.isWorking) {
                                         Text(
-                                            text = "✓ يعمل",
+                                            text = if (res.didFallback) {
+                                                "✓ يعمل (${res.actualModelId})"
+                                            } else {
+                                                "✓ يعمل"
+                                            },
                                             style = MaterialTheme.typography.labelLarge,
                                             color = CalmGreen,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
+                                }
+                                if (res.isWorking && res.didFallback) {
+                                    Text(
+                                        text = "النموذج المُستخدم فعليًا: ${res.actualModelId} (بديل تلقائي عن ${res.modelId})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = LearnerBlue
+                                    )
                                 }
                                 if (!res.isWorking && !res.errorAr.isNullOrBlank()) {
                                     Text(
@@ -920,6 +931,39 @@ private fun ParentSettingsContent(
                     imageVector = if (showModelsSection) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                     contentDescription = null
                 )
+            }
+            if (state.resolvedModels.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    color = LearnerBlueContainer.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("parent_actual_models_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "النماذج المُستخدمة فعليًا:",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = LearnerBlue,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        state.resolvedModels.forEach { usage ->
+                            Text(
+                                text = if (usage.didFallback) {
+                                    "• ${usage.roleLabelAr}: ${usage.actualModel} (بديل تلقائي عن ${usage.configuredModel})"
+                                } else {
+                                    "• ${usage.roleLabelAr}: ${usage.actualModel}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = DeepNavy
+                            )
+                        }
+                    }
+                }
             }
             if (showModelsSection) {
                 Spacer(modifier = Modifier.height(12.dp))

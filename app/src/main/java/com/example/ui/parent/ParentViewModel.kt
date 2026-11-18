@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiProvider
 import com.example.data.ai.GeminiRequestBuilder
 import com.example.data.ai.ModelConnectionResult
+import com.example.data.ai.ResolvedModelUsage
 import com.example.data.local.AppRepository
 import com.example.data.local.DayPracticeUi
 import com.example.data.local.db.ReadingSessionSummaryEntity
@@ -47,6 +48,7 @@ data class ParentUiState(
     val statusMessage: String? = null,
     val isTestingConnection: Boolean = false,
     val connectionTestResults: List<ModelConnectionResult> = emptyList(),
+    val resolvedModels: List<ResolvedModelUsage> = emptyList(),
     val isLoadingSmartSummary: Boolean = false,
     val smartSummaryText: String? = null,
     val smartSummaryError: String? = null
@@ -84,13 +86,20 @@ class ParentViewModel(
         DataBundle(days, summaries, mistakes, bank, overrides)
     }
 
+    private val auxFlows = combine(
+        connectionTestState,
+        smartSummaryState,
+        aiProvider.resolvedModels
+    ) { connTest, smartSummary, resolved ->
+        Triple(connTest, smartSummary, resolved)
+    }
+
     val uiState: StateFlow<ParentUiState> = combine(
         coreFlows,
         dataFlows,
         repository.observeProgressMap(),
-        connectionTestState,
-        smartSummaryState
-    ) { core, data, progressMap, connTest, smartSummary ->
+        auxFlows
+    ) { core, data, progressMap, (connTest, smartSummary, resolvedMap) ->
         val readingLevel = core.unlockedLevels.maxOrNull() ?: 1
         val dictLevel = repository.allTexts
             .filter { text ->
@@ -128,6 +137,7 @@ class ParentViewModel(
             statusMessage = core.msg,
             isTestingConnection = connTest.isTesting,
             connectionTestResults = connTest.results,
+            resolvedModels = resolvedMap.values.toList(),
             isLoadingSmartSummary = smartSummary.isLoading,
             smartSummaryText = smartSummary.summaryText,
             smartSummaryError = smartSummary.errorAr

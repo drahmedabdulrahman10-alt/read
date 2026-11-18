@@ -250,6 +250,7 @@ fun ReadingSessionScreen(
                         ReadingStep.COMPREHEND -> ComprehendStepContent(
                             state = state,
                             onSelectAnswer = { qIdx, oIdx -> viewModel.selectAnswer(qIdx, oIdx) },
+                            onRetryCoach = { viewModel.retryCoachFeedback() },
                             onDone = onBack
                         )
                     }
@@ -383,6 +384,42 @@ private fun MicCaptureControls(
             }
         }
 
+        if (isTranscribing) {
+            Surface(
+                color = LearnerBlueContainer,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, LearnerBlue.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("analyzing_reading_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = LearnerBlue,
+                        strokeWidth = 2.5.dp
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "جارٍ تحليل قراءتك…",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = DeepNavy
+                        )
+                        Text(
+                            text = "يرجى الانتظار لحظات لمراجعة الكلمات بدقّة",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedNavy
+                        )
+                    }
+                }
+            }
+        }
+
         val preparing = isListening && !isMicReady
         val btnModifier = Modifier
             .fillMaxWidth()
@@ -407,7 +444,7 @@ private fun MicCaptureControls(
                         strokeWidth = 2.dp
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("جارٍ التحليل…")
+                    Text("جارٍ تحليل قراءتك…")
                 }
                 preparing -> {
                     CircularProgressIndicator(
@@ -1395,6 +1432,7 @@ private fun ReReadStepContent(
 private fun ComprehendStepContent(
     state: ReadingUiState,
     onSelectAnswer: (Int, Int) -> Unit,
+    onRetryCoach: () -> Unit,
     onDone: () -> Unit
 ) {
     val story = state.story ?: return
@@ -1478,7 +1516,7 @@ private fun ComprehendStepContent(
     }
 
     if (state.settings.aiEnabled && state.settings.hasApiKey &&
-        (state.isLoadingCoach || !state.coachFeedback.isNullOrBlank())
+        (state.isLoadingCoach || !state.coachFeedback.isNullOrBlank() || !state.coachFeedbackError.isNullOrBlank())
     ) {
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -1508,6 +1546,23 @@ private fun ComprehendStepContent(
                         style = MaterialTheme.typography.bodyLarge,
                         color = DeepNavy
                     )
+                } else if (!state.coachFeedbackError.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = state.coachFeedbackError,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = DeepNavy,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(onClick = onRetryCoach) {
+                            Text("أعِد المحاولة")
+                        }
+                    }
                 }
             }
         }

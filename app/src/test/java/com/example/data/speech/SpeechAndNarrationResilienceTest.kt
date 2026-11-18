@@ -2,12 +2,14 @@ package com.example.data.speech
 
 import android.content.Context
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ai.GeminiCallException
 import com.example.data.ai.GeminiDiagnosticError
+import com.example.data.ai.ResolvedModelUsage
 import com.example.data.local.prefs.AppSettings
 import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.SpeechEngineMode
@@ -265,5 +267,95 @@ class SpeechAndNarrationResilienceTest {
         assertTrue(diagUi.configuredModelsSummary.contains("gemini-4-hydrogen"))
         assertTrue(diagUi.lastGeminiErrorSummary.contains("45010ms"))
         assertTrue(diagUi.lastGeminiErrorSummary.contains("timeout"))
+    }
+
+    @Test
+    fun `hesitant reading intent scales minimum length to sentence and preserves richest partial and falls back to Gemini when WAV exists`() = runTest {
+        val shortSentence = "دَخَلَ خَالِدٌ غُرْفَةَ الرَّسْمِ."
+        val longSentence = "وَضَعَ زِيَادٌ مِنْظَارًا صَغِيرًا فَوْقَ سَطْحِ المَنْزِلِ وَانْتَظَرَ مَعَ أُخْتِهِ هُدُوءَ اللَّيْلِ الصَّافِي."
+
+        val shortIntent = DeviceListener.buildBaseRecognitionIntent(
+            preferOffline = false,
+            expectedText = shortSentence
+        )
+        val longIntent = DeviceListener.buildBaseRecognitionIntent(
+            preferOffline = false,
+            expectedText = longSentence
+        )
+
+        val completeSilence = shortIntent.getLongExtra(
+            RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+            0L
+        )
+        val possiblyCompleteSilence = shortIntent.getLongExtra(
+            RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+            0L
+        )
+        val shortMinLen = shortIntent.getLongExtra(
+            RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+            0L
+        )
+        val longMinLen = longIntent.getLongExtra(
+            RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+            0L
+        )
+
+        assertTrue("Complete silence should be 3000-3500ms: $completeSilence", completeSilence in 3_000L..3_500L)
+        assertTrue("Possibly complete silence should be 3000-3500ms: $possiblyCompleteSilence", possiblyCompleteSilence in 3_000L..3_500L)
+        assertTrue("Longer sentence must get longer minimum speech length ($shortMinLen vs $longMinLen)", longMinLen > shortMinLen)
+
+        // Rich partial is preserved even if trailing glitch shrinks to 1 word before speech timeout
+        var bestPartial = ""
+        bestPartial = DeviceListener.chooseBetterPartial(bestPartial, "دخل خالد")
+        bestPartial = DeviceListener.chooseBetterPartial(bestPartial, "دخل خالد غرفة الرسم")
+        bestPartial = DeviceListener.chooseBetterPartial(bestPartial, "الرسم")
+        assertEquals("دخل خالد غرفة الرسم", bestPartial)
+
+        // DEVICE mode with recorded WAV grades from Gemini when device transcript is empty and Gemini is reachable
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val wavFile = tempFolder.newFile("device_hesitant.wav").apply {
+            writeBytes(ByteArray(256) { 3 })
+        }
+        val emptyDevice = object : DeviceListener(context) {
+            override suspend fun transcribe(wavFile: File?): EngineTranscript = EngineTranscript(primary = "")
+        }
+        val reachableGemini = object : SpeechListener {
+            override suspend fun transcribe(wavFile: File?): EngineTranscript = EngineTranscript(
+                primary = "دخل خالد غرفة الرسم",
+                alternatives = listOf("دخل خالد غرفة الرسم")
+            )
+        }
+        val coordinator = ReadingCoordinator(
+            context = context,
+            wavRecorder = WavRecorder(context),
+            deviceListener = emptyDevice,
+            geminiListener = reachableGemini
+        )
+        val capture = coordinator.transcribeRecordedWav(
+            mode = SpeechEngineMode.DEVICE,
+            wavFile = wavFile,
+            durationMs = 6_000L,
+            expectedText = shortSentence
+        )
+        assertEquals("دخل خالد غرفة الرسم", capture.primaryTranscript)
+        assertEquals("دخل خالد غرفة الرسم", capture.geminiTranscript)
+
+        // Lab diagnostics shows actual fallback model used
+        val diagWithFallback = LabViewModel.buildDiagnosticsUi(
+            settings = AppSettings(aiEnabled = true, hasApiKey = true),
+            ttsDiag = TtsDiagnostics(enginePackage = "com.google.android.tts", isReady = true),
+            lastErr = null,
+            rows = emptyList(),
+            resolvedModels = mapOf(
+                "transcription" to ResolvedModelUsage(
+                    roleKey = "transcription",
+                    roleLabelAr = "تفريغ الصوت",
+                    configuredModel = "gemini-4-hydrogen",
+                    actualModel = "gemini-2.5-flash"
+                )
+            )
+        )
+        assertTrue(diagWithFallback.actualModelsSummary.orEmpty().contains("gemini-2.5-flash"))
+        assertTrue(diagWithFallback.actualModelsSummary.orEmpty().contains("gemini-4-hydrogen"))
     }
 }

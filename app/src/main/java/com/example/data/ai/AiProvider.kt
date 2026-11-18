@@ -41,7 +41,34 @@ data class PaperAnalysisResult(
 data class ModelConnectionResult(
     val modelId: String,
     val isWorking: Boolean,
-    val errorAr: String? = null
+    val errorAr: String? = null,
+    val actualModelId: String = modelId,
+    val didFallback: Boolean = false
+)
+
+data class ResolvedModelUsage(
+    val roleKey: String,
+    val roleLabelAr: String,
+    val configuredModel: String,
+    val actualModel: String,
+    val didFallback: Boolean = GeminiRequestBuilder.cleanModelId(configuredModel) !=
+        GeminiRequestBuilder.cleanModelId(actualModel)
+)
+
+data class GeminiDiagStepResult(
+    val stepNumber: Int,
+    val titleAr: String,
+    val code: String,
+    val elapsedMs: Long,
+    val isSuccess: Boolean,
+    val detailAr: String,
+    val actualModelId: String? = null
+)
+
+data class GeminiFullDiagnosticsReport(
+    val steps: List<GeminiDiagStepResult>,
+    val resolvedModels: List<ResolvedModelUsage> = emptyList(),
+    val timestampMs: Long = System.currentTimeMillis()
 )
 
 data class SentenceAiFeedback(
@@ -52,6 +79,9 @@ data class SentenceAiFeedback(
 interface AiProvider {
     val lastError: StateFlow<GeminiDiagnosticError?>
         get() = MutableStateFlow(null)
+
+    val resolvedModels: StateFlow<Map<String, ResolvedModelUsage>>
+        get() = MutableStateFlow(emptyMap())
 
     suspend fun transcribeAudio(wavFile: File, modelId: String): Result<String>
     suspend fun generateCoachFeedback(mistakesSummary: String, modelId: String): Result<String>
@@ -89,4 +119,6 @@ interface AiProvider {
         voiceName: String = GeminiModelsConfig().ttsVoice
     ): Result<File>
     suspend fun testModelsConnection(config: GeminiModelsConfig): List<ModelConnectionResult>
+    suspend fun runGeminiDiagnostics(config: GeminiModelsConfig = GeminiModelsConfig()): GeminiFullDiagnosticsReport =
+        GeminiFullDiagnosticsReport(emptyList())
 }

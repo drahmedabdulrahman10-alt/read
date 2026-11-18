@@ -5,6 +5,7 @@ import android.os.Build
 import com.example.data.ai.GeminiListener
 import com.example.data.local.prefs.AppSettings
 import com.example.domain.model.SpeechEngineMode
+import com.example.domain.reading.ArabicTextUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -35,21 +36,25 @@ class ReadingCoordinator(
     private var startTimeMs: Long = 0L
     private var usingWavCapture: Boolean = false
     private var lastLivePartial: String = ""
+    private var activeExpectedText: String = ""
 
     fun startCapture(
         settings: AppSettings,
         scope: CoroutineScope,
         onLivePartial: (String) -> Unit,
         onMicReady: () -> Unit = {},
-        onRmsLevel: (Float) -> Unit = {}
+        onRmsLevel: (Float) -> Unit = {},
+        expectedText: String = ""
     ) {
         cancelCapture()
         startTimeMs = System.currentTimeMillis()
         lastLivePartial = ""
+        activeExpectedText = expectedText
+        deviceListener.setExpectedTextHint(expectedText)
         val partialCallback: (String) -> Unit = { partial ->
             val trimmed = partial.trim()
-            if (trimmed.isNotEmpty()) {
-                lastLivePartial = trimmed
+            if (ArabicTextUtils.normalizeForReading(trimmed).isNotBlank()) {
+                lastLivePartial = DeviceListener.chooseBetterPartial(lastLivePartial, trimmed)
             }
             onLivePartial(partial)
         }
@@ -67,22 +72,35 @@ class ReadingCoordinator(
                 scope = scope,
                 onPartialSegment = partialCallback,
                 onReady = onMicReady,
-                onRmsLevel = onRmsLevel
+                onRmsLevel = onRmsLevel,
+                expectedText = expectedText
             )
             return
         }
 
         when (requestedMode) {
             SpeechEngineMode.DEVICE -> {
-                usingWavCapture = false
-                activeMode = SpeechEngineMode.DEVICE
-                activeNote = null
-                activeLiveSession = deviceListener.startLiveContinuousSession(
-                    scope = scope,
-                    onPartialSegment = partialCallback,
-                    onReady = onMicReady,
-                    onRmsLevel = onRmsLevel
-                )
+                if (isApi33Plus) {
+                    usingWavCapture = true
+                    activeMode = SpeechEngineMode.DEVICE
+                    activeNote = null
+                    activeWavFile = wavRecorder.startRecording(
+                        filePrefix = "reading",
+                        onReady = onMicReady,
+                        onRmsLevel = onRmsLevel
+                    )
+                } else {
+                    usingWavCapture = false
+                    activeMode = SpeechEngineMode.DEVICE
+                    activeNote = null
+                    activeLiveSession = deviceListener.startLiveContinuousSession(
+                        scope = scope,
+                        onPartialSegment = partialCallback,
+                        onReady = onMicReady,
+                        onRmsLevel = onRmsLevel,
+                        expectedText = expectedText
+                    )
+                }
             }
             SpeechEngineMode.GEMINI -> {
                 usingWavCapture = true
@@ -115,6 +133,7 @@ class ReadingCoordinator(
     suspend fun stopAndTranscribe(): ReadingCaptureResult {
         val durationMs = (System.currentTimeMillis() - startTimeMs).coerceAtLeast(1000L)
         val capturedPartial = lastLivePartial.trim()
+        val expectedText = activeExpectedText
         lastLivePartial = ""
 
         if (usingWavCapture) {
@@ -125,7 +144,8 @@ class ReadingCoordinator(
                 wavFile = wavFile,
                 durationMs = durationMs,
                 initialNote = activeNote,
-                fallbackPartial = capturedPartial
+                fallbackPartial = capturedPartial,
+                expectedText = expectedText
             )
         } else {
             val live = activeLiveSession
@@ -146,21 +166,46 @@ class ReadingCoordinator(
         wavFile: File?,
         durationMs: Long,
         initialNote: String? = null,
-        fallbackPartial: String = ""
+        fallbackPartial: String = "",
+        expectedText: String = ""
     ): ReadingCaptureResult {
         val wavExists = wavFile != null && wavFile.exists() && wavFile.length() > 44L
         val wavName = wavFile?.name
+        if (expectedText.isNotEmpty()) {
+            deviceListener.setExpectedTextHint(expectedText)
+        }
 
         return when (mode) {
             SpeechEngineMode.DEVICE -> {
                 val dev = safeTranscribe(deviceListener, wavFile)
-                buildDeviceCaptureResult(
+                val devCapture = buildDeviceCaptureResult(
                     dev = dev,
                     fallbackPartial = fallbackPartial,
                     wavName = wavName,
                     durationMs = durationMs,
                     initialNote = initialNote
                 )
+                if (ArabicTextUtils.normalizeForReading(devCapture.primaryTranscript).isBlank() && wavExists) {
+                    val gem = safeTranscribe(geminiListener, wavFile)
+                    if (ArabicTextUtils.normalizeForReading(gem.primary).isNotBlank()) {
+                        val note = listOfNotNull(
+                            initialNote,
+                            "محرّك الجهاز لم يُرجع نصًا؛ تم التقييم عبر Gemini"
+                        ).joinToString(" | ").ifBlank { null }
+                        return ReadingCaptureResult(
+                            effectiveMode = SpeechEngineMode.BOTH,
+                            primaryTranscript = gem.primary,
+                            alternatives = gem.alternatives.ifEmpty { listOf(gem.primary) },
+                            deviceTranscript = null,
+                            geminiTranscript = gem.primary,
+                            wavFileName = wavName,
+                            durationMs = durationMs,
+                            engineNote = note,
+                            errorMessage = null
+                        )
+                    }
+                }
+                devCapture
             }
             SpeechEngineMode.GEMINI -> {
                 val gem = if (wavExists || (wavFile != null && wavFile.exists())) {
@@ -168,9 +213,13 @@ class ReadingCoordinator(
                 } else {
                     EngineTranscript(primary = "", errorMessage = "ملف WAV غير متوفر لإرساله إلى Gemini.")
                 }
-                if (gem.primary.isBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && wavFile != null && wavFile.exists()) {
+                if (ArabicTextUtils.normalizeForReading(gem.primary).isBlank() &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    wavFile != null && wavFile.exists()
+                ) {
                     val fallbackDev = safeTranscribe(deviceListener, wavFile)
-                    if (fallbackDev.primary.isNotBlank()) {
+                    val devPrimary = fallbackDev.primary.trim().ifEmpty { fallbackPartial.trim() }
+                    if (ArabicTextUtils.normalizeForReading(devPrimary).isNotBlank()) {
                         val note = listOfNotNull(
                             initialNote,
                             gem.errorMessage?.let { "Gemini: $it" },
@@ -178,9 +227,9 @@ class ReadingCoordinator(
                         ).joinToString(" | ").ifBlank { null }
                         return ReadingCaptureResult(
                             effectiveMode = SpeechEngineMode.BOTH,
-                            primaryTranscript = fallbackDev.primary,
-                            alternatives = fallbackDev.alternatives,
-                            deviceTranscript = fallbackDev.primary,
+                            primaryTranscript = devPrimary,
+                            alternatives = fallbackDev.alternatives.ifEmpty { listOf(devPrimary) },
+                            deviceTranscript = devPrimary,
                             geminiTranscript = null,
                             wavFileName = wavName,
                             durationMs = durationMs,
@@ -225,21 +274,29 @@ class ReadingCoordinator(
                 // Always wait for Gemini's verbatim transcript when WAV exists (especially when device is empty on hesitant reading)
                 val gem = gemDeferred.await()
 
-                val useGemini = gem.primary.isNotBlank()
-                val primary = if (useGemini) gem.primary else dev.primary
+                val devEffective = dev.primary.trim().ifEmpty { fallbackPartial.trim() }
+                val usedPartialInBoth = dev.primary.isBlank() && devEffective.isNotBlank()
+                val useGemini = ArabicTextUtils.normalizeForReading(gem.primary).isNotBlank()
+                val primary = if (useGemini) gem.primary else devEffective
                 val alts = if (useGemini) {
-                    (gem.alternatives + dev.alternatives).filter { it.isNotBlank() }.distinct()
+                    (gem.alternatives + dev.alternatives + listOfNotNull(devEffective.takeIf { it.isNotBlank() }))
+                        .filter { it.isNotBlank() }
+                        .distinct()
                 } else {
-                    dev.alternatives.filter { it.isNotBlank() }
+                    (dev.alternatives + listOfNotNull(devEffective.takeIf { it.isNotBlank() }))
+                        .filter { it.isNotBlank() }
+                        .distinct()
                 }
                 val noteParts = mutableListOf<String>()
                 initialNote?.let { noteParts.add(it) }
-                if (dev.primary.isBlank()) {
+                if (devEffective.isBlank()) {
                     noteParts.add("محرّك الجهاز لم يُرجع نصًا من الملف المسجَّل")
+                } else if (usedPartialInBoth && !useGemini) {
+                    noteParts.add("تم الاعتماد على آخر نتيجة جزئية مسموعة")
                 }
                 if (!dev.errorMessage.isNullOrBlank()) noteParts.add("الجهاز: ${dev.errorMessage}")
                 if (!gem.errorMessage.isNullOrBlank()) noteParts.add("Gemini: ${gem.errorMessage}")
-                val err = if (primary.isBlank()) {
+                val err = if (ArabicTextUtils.normalizeForReading(primary).isBlank()) {
                     gem.errorMessage ?: dev.errorMessage ?: "لم أسمعك جيدًا، أعِد المحاولة"
                 } else null
 
@@ -247,7 +304,7 @@ class ReadingCoordinator(
                     effectiveMode = SpeechEngineMode.BOTH,
                     primaryTranscript = primary,
                     alternatives = alts,
-                    deviceTranscript = dev.primary.ifBlank { null },
+                    deviceTranscript = devEffective.ifBlank { null },
                     geminiTranscript = gem.primary.ifBlank { null },
                     wavFileName = wavName,
                     durationMs = durationMs,
@@ -305,6 +362,7 @@ class ReadingCoordinator(
 
     fun cancelCapture() {
         lastLivePartial = ""
+        activeExpectedText = ""
         wavRecorder.cancelRecording()
         activeWavFile = null
         activeLiveSession?.cancel()

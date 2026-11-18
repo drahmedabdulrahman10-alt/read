@@ -8,6 +8,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiProvider
 import com.example.data.ai.GeminiDiagnosticError
+import com.example.data.ai.GeminiFullDiagnosticsReport
+import com.example.data.ai.ResolvedModelUsage
 import com.example.data.local.AppRepository
 import com.example.data.local.db.ReadingAttemptLogEntity
 import com.example.data.local.prefs.AppSettings
@@ -18,10 +20,12 @@ import com.example.data.speech.TtsDiagnostics
 import com.example.data.speech.TtsEngine
 import com.example.data.speech.WavRecorder
 import com.example.domain.model.WordResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -32,6 +36,7 @@ data class LabDiagnosticsUi(
     val recognizerModeSummary: String = "—",
     val aiEnabledSummary: String = "—",
     val configuredModelsSummary: String = "—",
+    val actualModelsSummary: String? = null,
     val lastGeminiErrorSummary: String = "لا يوجد خطأ مسجّل"
 )
 
@@ -56,7 +61,9 @@ data class LabUiState(
     val diagnostics: LabDiagnosticsUi = LabDiagnosticsUi(),
     val attempts: List<LabAttemptUi> = emptyList(),
     val playingFileName: String? = null,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val isRunningGeminiDiag: Boolean = false,
+    val geminiDiagReport: GeminiFullDiagnosticsReport? = null
 )
 
 class LabViewModel(
@@ -69,26 +76,44 @@ class LabViewModel(
 ) : ViewModel() {
 
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val geminiDiagState = MutableStateFlow<Pair<Boolean, GeminiFullDiagnosticsReport?>>(false to null)
+
+    private data class DiagInputs(
+        val settings: AppSettings,
+        val ttsDiag: TtsDiagnostics,
+        val lastErr: GeminiDiagnosticError?,
+        val resolvedModels: Map<String, ResolvedModelUsage>
+    )
 
     private val diagInputsFlow = combine(
         settingsDataStore.settingsFlow,
         ttsEngine.diagnostics,
-        aiProvider.lastError
-    ) { settings, ttsDiag, lastErr ->
-        Triple(settings, ttsDiag, lastErr)
+        aiProvider.lastError,
+        aiProvider.resolvedModels
+    ) { settings, ttsDiag, lastErr, resolved ->
+        DiagInputs(settings, ttsDiag, lastErr, resolved)
     }
 
     val uiState: StateFlow<LabUiState> = combine(
         repository.observeLabAttempts(),
         audioPlayer.playingFileName,
         statusMessage,
-        diagInputsFlow
-    ) { rows, playing, msg, (settings, ttsDiag, lastErr) ->
+        diagInputsFlow,
+        geminiDiagState
+    ) { rows, playing, msg, inputs, (runningDiag, diagReport) ->
         LabUiState(
-            diagnostics = buildDiagnosticsUi(settings, ttsDiag, lastErr, rows),
+            diagnostics = buildDiagnosticsUi(
+                settings = inputs.settings,
+                ttsDiag = inputs.ttsDiag,
+                lastErr = inputs.lastErr,
+                rows = rows,
+                resolvedModels = inputs.resolvedModels
+            ),
             attempts = rows.map { it.toUi() },
             playingFileName = playing,
-            statusMessage = msg
+            statusMessage = msg,
+            isRunningGeminiDiag = runningDiag,
+            geminiDiagReport = diagReport
         )
     }.stateIn(
         scope = viewModelScope,
@@ -146,6 +171,24 @@ class LabViewModel(
         }
     }
 
+    fun runGeminiDiagnostics() {
+        if (geminiDiagState.value.first) return
+        geminiDiagState.value = true to geminiDiagState.value.second
+        viewModelScope.launch {
+            var report: GeminiFullDiagnosticsReport? = geminiDiagState.value.second
+            try {
+                val config = settingsDataStore.settingsFlow.first().modelsConfig
+                report = aiProvider.runGeminiDiagnostics(config)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                statusMessage.value = "تعذّر تشغيل تشخيص Gemini: ${t.message ?: t.javaClass.simpleName}"
+            } finally {
+                geminiDiagState.value = false to report
+            }
+        }
+    }
+
     fun clearStatus() {
         statusMessage.value = null
     }
@@ -160,7 +203,8 @@ class LabViewModel(
             settings: AppSettings,
             ttsDiag: TtsDiagnostics,
             lastErr: GeminiDiagnosticError?,
-            rows: List<ReadingAttemptLogEntity>
+            rows: List<ReadingAttemptLogEntity>,
+            resolvedModels: Map<String, ResolvedModelUsage> = emptyMap()
         ): LabDiagnosticsUi {
             val forceOnline = DeviceListener.isForceOnlineRecognition
             val persistedUnsupported = settings.offlineArabicUnsupported
@@ -183,6 +227,18 @@ class LabViewModel(
             val modelsSummary =
                 "تفريغ=${m.transcriptionModel} | معلّم=${m.coachModel} | رؤية=${m.visionModel} | صور=${m.imageModel} | صوت=${m.ttsModel} (${m.ttsVoice})"
 
+            val actualModelsSummary = if (resolvedModels.isEmpty()) {
+                null
+            } else {
+                resolvedModels.values.joinToString(" | ") { u ->
+                    if (u.didFallback) {
+                        "${u.roleLabelAr}=${u.actualModel} (بديل عن ${u.configuredModel})"
+                    } else {
+                        "${u.roleLabelAr}=${u.actualModel}"
+                    }
+                }
+            }
+
             val persistedGeminiErr = rows.asSequence()
                 .mapNotNull { it.engineNote }
                 .flatMap { note -> note.split("|").asSequence().map { seg -> seg.trim() } }
@@ -199,6 +255,7 @@ class LabViewModel(
                 recognizerModeSummary = recognizerSummary,
                 aiEnabledSummary = aiSummary,
                 configuredModelsSummary = modelsSummary,
+                actualModelsSummary = actualModelsSummary,
                 lastGeminiErrorSummary = lastErrorSummary
             )
         }

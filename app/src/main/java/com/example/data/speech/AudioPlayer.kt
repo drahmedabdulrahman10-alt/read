@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.security.MessageDigest
 
 class AudioPlayer {
     private var mediaPlayer: MediaPlayer? = null
@@ -62,16 +63,10 @@ class AudioPlayer {
                 player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
             }
         } catch (_: Exception) {
-            // Compressed APK assets cannot be opened via AssetFileDescriptor; copy to cache once.
+            // Compressed APK assets cannot be opened via AssetFileDescriptor; copy with content hash.
             val cacheDir = File(context.cacheDir, "bundled_audio").apply { mkdirs() }
-            val cacheFile = File(cacheDir, assetPath.replace('/', '_'))
-            if (!cacheFile.exists() || cacheFile.length() == 0L) {
-                context.assets.open(assetPath).use { input ->
-                    cacheFile.outputStream().use { output ->
-                        input.copyTo(output)
-                    }
-                }
-            }
+            val bytes = context.assets.open(assetPath).use { it.readBytes() }
+            val cacheFile = resolveBundledAudioCacheFile(cacheDir, assetPath, bytes)
             player.setDataSource(cacheFile.absolutePath)
         }
     }
@@ -149,5 +144,36 @@ class AudioPlayer {
         }
         mediaPlayer = null
         _playingFileName.value = null
+    }
+
+    companion object {
+        internal fun resolveBundledAudioCacheFile(
+            cacheDir: File,
+            assetPath: String,
+            bytes: ByteArray
+        ): File {
+            cacheDir.mkdirs()
+            val legacyName = assetPath.replace('/', '_')
+            val dotIdx = legacyName.lastIndexOf('.')
+            val stem = if (dotIdx > 0) legacyName.substring(0, dotIdx) else legacyName
+            val ext = if (dotIdx > 0) legacyName.substring(dotIdx) else ""
+            val hash = MessageDigest.getInstance("SHA-256")
+                .digest(bytes)
+                .take(8)
+                .joinToString("") { "%02x".format(it) }
+            val keepName = "${stem}_${hash}${ext}"
+            cacheDir.listFiles()?.forEach { file ->
+                val name = file.name
+                val isStale = (name == legacyName || name.startsWith("${stem}_")) && name != keepName
+                if (isStale) {
+                    runCatching { file.delete() }
+                }
+            }
+            val target = File(cacheDir, keepName)
+            if (!target.exists() || target.length() != bytes.size.toLong()) {
+                target.writeBytes(bytes)
+            }
+            return target
+        }
     }
 }

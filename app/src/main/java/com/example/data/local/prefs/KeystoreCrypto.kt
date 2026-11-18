@@ -17,13 +17,21 @@ object KeystoreCrypto {
     private const val IV_LENGTH_BYTES = 12
     private const val TAG_LENGTH_BITS = 128
 
+    private val invisibleTokenCharsRegex =
+        Regex("[\\s\\u200B-\\u200F\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]+")
+
+    fun sanitizeToken(raw: String): String =
+        raw.replace(invisibleTokenCharsRegex, "")
+
+    @Synchronized
     fun encrypt(plainText: String): String {
-        if (plainText.isBlank()) return ""
+        val clean = sanitizeToken(plainText)
+        if (clean.isBlank()) return ""
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
             val iv = cipher.iv
-            val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+            val cipherBytes = cipher.doFinal(clean.toByteArray(Charsets.UTF_8))
             val combined = ByteArray(iv.size + cipherBytes.size)
             System.arraycopy(iv, 0, combined, 0, iv.size)
             System.arraycopy(cipherBytes, 0, combined, iv.size, cipherBytes.size)
@@ -33,6 +41,7 @@ object KeystoreCrypto {
         }
     }
 
+    @Synchronized
     fun decrypt(encryptedBase64: String): String {
         if (encryptedBase64.isBlank()) return ""
         return try {
@@ -43,7 +52,7 @@ object KeystoreCrypto {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             val spec = GCMParameterSpec(TAG_LENGTH_BITS, iv)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), spec)
-            String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+            sanitizeToken(String(cipher.doFinal(cipherBytes), Charsets.UTF_8))
         } catch (_: Exception) {
             ""
         }

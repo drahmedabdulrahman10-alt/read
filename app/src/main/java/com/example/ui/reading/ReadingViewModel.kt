@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiProvider
 import com.example.data.ai.GeminiCallException
 import com.example.data.ai.GeminiProvider
+import com.example.data.ai.GeminiRequestBuilder
 import com.example.data.ai.SentenceAiFeedback
 import com.example.data.content.BundledContent
 import com.example.data.local.AppRepository
@@ -110,6 +111,7 @@ data class ReadingUiState(
     val questionSolved: Set<Int> = emptySet(),
     val wrongAnswerHint: String? = null,
     val coachFeedback: String? = null,
+    val coachFeedbackError: String? = null,
     val isLoadingCoach: Boolean = false,
     val sessionPassed: Boolean = false
 )
@@ -180,12 +182,19 @@ class ReadingViewModel(
             _uiState.update { it.copy(bundledCoverUri = coverUri, illustrationError = null) }
             return
         }
-        val cachedFile = File(File(appContext.filesDir, "illustrations"), "${story.id}.png")
+        val settings = settingsDataStore.settingsFlow.first()
+        val cachedFile = GeminiRequestBuilder.resolveIllustrationCacheFile(
+            cacheDir = File(appContext.filesDir, "illustrations"),
+            textId = story.id,
+            title = story.title,
+            storyText = story.fullText,
+            modelId = settings.modelsConfig.imageModel,
+            evictStale = true
+        )
         if (cachedFile.exists() && cachedFile.length() > 0L) {
             _uiState.update { it.copy(illustrationFile = cachedFile, illustrationError = null) }
             return
         }
-        val settings = settingsDataStore.settingsFlow.first()
         if (settings.aiEnabled && settings.hasApiKey) {
             aiProvider.generateStoryIllustration(
                 textId = story.id,
@@ -440,7 +449,9 @@ class ReadingViewModel(
     // --- Step 2: Read one sentence at a time ---
     fun startSentenceRecording() {
         stopPlayback()
-        val settings = _uiState.value.settings
+        val curState = _uiState.value
+        val settings = curState.settings
+        val expectedSentence = curState.story?.sentences?.getOrNull(curState.readSentenceIdx)?.text.orEmpty()
         _uiState.update {
             it.copy(
                 isListening = true,
@@ -462,7 +473,8 @@ class ReadingViewModel(
             },
             onRmsLevel = { rms ->
                 _uiState.update { it.copy(micRmsLevel = rms) }
-            }
+            },
+            expectedText = expectedSentence
         )
     }
 
@@ -622,8 +634,8 @@ class ReadingViewModel(
                         }
                     },
                     onFailure = { err ->
-                        resolvedErrorAr = err.message?.takeIf { it.isNotBlank() }
-                            ?: "تعذّر إعداد ملاحظة المعلّم الذكي حاليًا."
+                        val detail = err.message?.takeIf { it.isNotBlank() }
+                        resolvedErrorAr = detail ?: "تعذّر إعداد ملاحظة المعلّم الذكي حاليًا."
                         engineNoteFailure = formatGeminiFailureForEngineNote("teacher_note", err)
                     }
                 )
@@ -632,30 +644,37 @@ class ReadingViewModel(
                 resolvedErrorAr = "انتهت مهلة إعداد ملاحظة المعلّم الذكي."
                 engineNoteFailure = "Gemini[teacher_note]: timeout (${elapsed}ms)"
             } catch (e: CancellationException) {
+                resolvedErrorAr = "توقّف تحميل ملاحظة المعلّم الذكي."
                 throw e
             } catch (t: Throwable) {
                 val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                 resolvedErrorAr = "تعذّر إعداد ملاحظة المعلّم الذكي حاليًا."
                 engineNoteFailure = "Gemini[teacher_note]: error ${t.javaClass.simpleName} (${elapsed}ms)"
+            } finally {
+                // Guarantee spinner always stops even on timeout, error, or cancellation
+                val fallbackErr = resolvedErrorAr ?: "تعذّر إعداد ملاحظة المعلّم الذكي حاليًا."
+                _uiState.update { state ->
+                    val updated = state.sentenceAttempts.map { rec ->
+                        if (rec.sentenceId == sentenceId && rec.attemptId == attemptId) {
+                            rec.copy(
+                                isLoadingAiFeedback = false,
+                                aiFeedback = resolvedFeedback ?: rec.aiFeedback,
+                                aiFeedbackError = if (resolvedFeedback != null || rec.aiFeedback != null) {
+                                    null
+                                } else {
+                                    fallbackErr
+                                }
+                            )
+                        } else {
+                            rec
+                        }
+                    }
+                    state.copy(sentenceAttempts = updated)
+                }
             }
 
             if (!engineNoteFailure.isNullOrBlank()) {
                 runCatching { repository.appendAttemptEngineNote(attemptId, engineNoteFailure!!) }
-            }
-
-            _uiState.update { state ->
-                val updated = state.sentenceAttempts.map { rec ->
-                    if (rec.sentenceId == sentenceId && rec.attemptId == attemptId) {
-                        rec.copy(
-                            isLoadingAiFeedback = false,
-                            aiFeedback = resolvedFeedback,
-                            aiFeedbackError = if (resolvedFeedback != null) null else resolvedErrorAr
-                        )
-                    } else {
-                        rec
-                    }
-                }
-                state.copy(sentenceAttempts = updated)
             }
         }
     }
@@ -772,12 +791,14 @@ class ReadingViewModel(
                 livePartialText = ""
             )
         }
+        val expectedJoined = wrongWords.joinToString(" ") { it.expectedWord }
         readingCoordinator.startCapture(
             settings = _uiState.value.settings,
             scope = viewModelScope,
             onLivePartial = { partial -> _uiState.update { it.copy(livePartialText = partial) } },
             onMicReady = { _uiState.update { it.copy(isMicReady = true) } },
-            onRmsLevel = { rms -> _uiState.update { it.copy(micRmsLevel = rms) } }
+            onRmsLevel = { rms -> _uiState.update { it.copy(micRmsLevel = rms) } },
+            expectedText = expectedJoined
         )
     }
 
@@ -876,12 +897,14 @@ class ReadingViewModel(
                 listenParentTip = null
             )
         }
+        val fullText = _uiState.value.story?.fullText.orEmpty()
         readingCoordinator.startCapture(
             settings = _uiState.value.settings,
             scope = viewModelScope,
             onLivePartial = { partial -> _uiState.update { it.copy(livePartialText = partial) } },
             onMicReady = { _uiState.update { it.copy(isMicReady = true) } },
-            onRmsLevel = { rms -> _uiState.update { it.copy(micRmsLevel = rms) } }
+            onRmsLevel = { rms -> _uiState.update { it.copy(micRmsLevel = rms) } },
+            expectedText = fullText
         )
     }
 
@@ -1024,35 +1047,84 @@ class ReadingViewModel(
             }
 
             val settings = state.settings
-            if (settings.aiEnabled && settings.hasApiKey && state.coachFeedback == null) {
-                _uiState.update { it.copy(isLoadingCoach = true) }
-                val summary = if (wrongWords.isEmpty()) {
-                    "النص: ${story.title}. قرأ الطالب النص بدقة عالية دون أخطاء مسجّلة."
-                } else {
-                    "النص: ${story.title}. الكلمات التي تعثّر فيها الطالب: " +
-                        wrongWords.joinToString("، ") { "${it.expectedWord} (نُطقت: ${it.heardWord ?: "مفقودة"})" }
-                }
-                aiProvider.generateCoachFeedback(summary, settings.modelsConfig.coachModel)
-                    .onSuccess { msg ->
-                        _uiState.update {
-                            it.copy(
-                                coachFeedback = msg.takeIf { s -> s.isNotBlank() },
-                                isLoadingCoach = false
+            if (settings.aiEnabled && settings.hasApiKey && state.coachFeedback == null && !state.isLoadingCoach) {
+                requestCoachFeedbackInternal(story, wrongWords, settings.modelsConfig.coachModel)
+            }
+        }
+    }
+
+    fun retryCoachFeedback() {
+        val state = _uiState.value
+        val story = state.story ?: return
+        val settings = state.settings
+        if (!settings.aiEnabled || !settings.hasApiKey || state.isLoadingCoach) return
+        val wrongWords = state.sentenceAttempts
+            .flatMap { it.words }
+            .filter { it.status != WordStatus.CORRECT && !it.wasOverridden }
+        viewModelScope.launch {
+            requestCoachFeedbackInternal(story, wrongWords, settings.modelsConfig.coachModel)
+        }
+    }
+
+    private suspend fun requestCoachFeedbackInternal(
+        story: StoryText,
+        wrongWords: List<WordResult>,
+        modelId: String
+    ) {
+        _uiState.update { it.copy(isLoadingCoach = true, coachFeedbackError = null) }
+        val summary = if (wrongWords.isEmpty()) {
+            "النص: ${story.title}. قرأ الطالب النص بدقة عالية دون أخطاء مسجّلة."
+        } else {
+            "النص: ${story.title}. الكلمات التي تعثّر فيها الطالب: " +
+                wrongWords.joinToString("، ") { "${it.expectedWord} (نُطقت: ${it.heardWord ?: "مفقودة"})" }
+        }
+        var resolvedMsg: String? = null
+        var resolvedErr: String? = null
+        try {
+            val res = withTimeout(GeminiProvider.TIMEOUT_TEACHER_NOTE_MS + 3_000L) {
+                aiProvider.generateCoachFeedback(summary, modelId)
+            }
+            res.fold(
+                onSuccess = { msg ->
+                    val clean = msg.trim()
+                    if (clean.isNotEmpty()) {
+                        resolvedMsg = clean
+                    } else {
+                        resolvedErr = "لم تصل توصية واضحة من المدرّب الذكي."
+                    }
+                },
+                onFailure = { err ->
+                    resolvedErr = err.message?.takeIf { it.isNotBlank() }
+                        ?: "تعذّر تحميل توصية المدرّب الذكي حاليًا."
+                    val lastAttemptId = _uiState.value.sentenceAttempts.lastOrNull()?.attemptId ?: 0L
+                    if (lastAttemptId > 0L) {
+                        runCatching {
+                            repository.appendAttemptEngineNote(
+                                lastAttemptId,
+                                formatGeminiFailureForEngineNote("coach", err)
                             )
                         }
                     }
-                    .onFailure { err ->
-                        val lastAttemptId = _uiState.value.sentenceAttempts.lastOrNull()?.attemptId ?: 0L
-                        if (lastAttemptId > 0L) {
-                            runCatching {
-                                repository.appendAttemptEngineNote(
-                                    lastAttemptId,
-                                    formatGeminiFailureForEngineNote("coach", err)
-                                )
-                            }
-                        }
-                        _uiState.update { it.copy(coachFeedback = null, isLoadingCoach = false) }
-                    }
+                }
+            )
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            resolvedErr = "انتهت مهلة تحميل توصية المدرّب الذكي."
+        } catch (e: CancellationException) {
+            resolvedErr = "توقّف تحميل توصية المدرّب الذكي."
+            throw e
+        } catch (_: Throwable) {
+            resolvedErr = "تعذّر تحميل توصية المدرّب الذكي حاليًا."
+        } finally {
+            _uiState.update { cur ->
+                cur.copy(
+                    coachFeedback = resolvedMsg ?: cur.coachFeedback,
+                    coachFeedbackError = if (resolvedMsg != null || cur.coachFeedback != null) {
+                        null
+                    } else {
+                        resolvedErr ?: "تعذّر تحميل توصية المدرّب الذكي حاليًا."
+                    },
+                    isLoadingCoach = false
+                )
             }
         }
     }

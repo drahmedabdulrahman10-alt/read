@@ -14,6 +14,7 @@ import android.speech.SpeechRecognizer
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.example.data.local.prefs.SettingsDataStore
+import com.example.domain.reading.ArabicTextUtils
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +46,12 @@ open class DeviceListener(
 ) : SpeechListener {
 
     private val appScope = CoroutineScope(Dispatchers.Main)
+    @Volatile
+    private var expectedTextHint: String = ""
+
+    internal fun setExpectedTextHint(expectedText: String) {
+        expectedTextHint = expectedText
+    }
 
     fun initializeStartupSupport() {
         appScope.launch(Dispatchers.IO) {
@@ -120,12 +127,21 @@ open class DeviceListener(
         if (wavFile == null) {
             return EngineTranscript(primary = "", errorMessage = "لا يوجد ملف صوتي لقراءته.")
         }
+        val sentenceHint = expectedTextHint
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val initialOnline = forceOnlineRecognition
-            val firstAttempt = transcribeFromWavApi33Once(wavFile, useOnline = initialOnline)
+            val firstAttempt = transcribeFromWavApi33Once(
+                wavFile = wavFile,
+                useOnline = initialOnline,
+                expectedText = sentenceHint
+            )
             if (!initialOnline && firstAttempt.second) {
                 markOfflineArabicUnsupported()
-                transcribeFromWavApi33Once(wavFile, useOnline = true).first
+                transcribeFromWavApi33Once(
+                    wavFile = wavFile,
+                    useOnline = true,
+                    expectedText = sentenceHint
+                ).first
             } else {
                 firstAttempt.first
             }
@@ -140,7 +156,8 @@ open class DeviceListener(
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private suspend fun transcribeFromWavApi33Once(
         wavFile: File,
-        useOnline: Boolean
+        useOnline: Boolean,
+        expectedText: String = ""
     ): Pair<EngineTranscript, Boolean> = withContext(Dispatchers.Main) {
         if (!wavFile.exists()) {
             return@withContext EngineTranscript(primary = "", errorMessage = "ملف التسجيل غير موجود.") to false
@@ -152,7 +169,7 @@ open class DeviceListener(
             ) to false)
 
         val deferred = CompletableDeferred<Pair<EngineTranscript, Boolean>>()
-        var latestPartial = ""
+        var bestPartial = ""
         var pfd: ParcelFileDescriptor? = null
 
         recognizer.setRecognitionListener(object : RecognitionListener {
@@ -166,7 +183,7 @@ open class DeviceListener(
             override fun onPartialResults(partialResults: Bundle?) {
                 val partial = extractPartialText(partialResults)
                 if (partial.isNotEmpty()) {
-                    latestPartial = partial
+                    bestPartial = chooseBetterPartial(bestPartial, partial)
                 }
             }
 
@@ -175,11 +192,11 @@ open class DeviceListener(
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     .orEmpty()
                     .map { it.trim() }
-                    .filter { it.isNotEmpty() }
+                    .filter { ArabicTextUtils.normalizeForReading(it).isNotBlank() }
                 val effectiveMatches = if (matches.isNotEmpty()) {
-                    matches
-                } else if (latestPartial.isNotEmpty()) {
-                    listOf(latestPartial)
+                    (matches + listOfNotNull(bestPartial.takeIf { it.isNotEmpty() })).distinct()
+                } else if (bestPartial.isNotEmpty()) {
+                    listOf(bestPartial)
                 } else {
                     emptyList()
                 }
@@ -199,11 +216,11 @@ open class DeviceListener(
                         deferred.complete(EngineTranscript(primary = "") to true)
                         return
                     }
-                    if (latestPartial.isNotEmpty()) {
+                    if (bestPartial.isNotEmpty()) {
                         deferred.complete(
                             EngineTranscript(
-                                primary = latestPartial,
-                                alternatives = listOf(latestPartial)
+                                primary = bestPartial,
+                                alternatives = listOf(bestPartial)
                             ) to false
                         )
                         return
@@ -225,17 +242,24 @@ open class DeviceListener(
         })
 
         try {
+            val wavBytesLen = (wavFile.length() - 44L).coerceAtLeast(0L)
+            val wavDurationMs = (wavBytesLen * 1_000L) / (WavRecorder.SAMPLE_RATE * 2L)
             pfd = ParcelFileDescriptor.open(wavFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            val intent = buildBaseRecognitionIntent(preferOffline = !useOnline).apply {
+            val intent = buildBaseRecognitionIntent(
+                preferOffline = !useOnline,
+                expectedText = expectedText,
+                minAudioDurationMs = wavDurationMs + 1_000L
+            ).apply {
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pfd)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, WavRecorder.SAMPLE_RATE)
             }
             recognizer.startListening(intent)
-            withTimeoutOrNull(18_000L) { deferred.await() }
-                ?: if (latestPartial.isNotEmpty()) {
-                    EngineTranscript(primary = latestPartial, alternatives = listOf(latestPartial)) to false
+            val waitTimeoutMs = maxOf(18_000L, wavDurationMs + 8_000L).coerceAtMost(40_000L)
+            withTimeoutOrNull(waitTimeoutMs) { deferred.await() }
+                ?: if (bestPartial.isNotEmpty()) {
+                    EngineTranscript(primary = bestPartial, alternatives = listOf(bestPartial)) to false
                 } else {
                     EngineTranscript(primary = "", errorMessage = "انتهى وقت تحليل التسجيل الصوتي.") to false
                 }
@@ -251,15 +275,18 @@ open class DeviceListener(
         scope: CoroutineScope,
         onPartialSegment: (String) -> Unit,
         onReady: () -> Unit = {},
-        onRmsLevel: (Float) -> Unit = {}
+        onRmsLevel: (Float) -> Unit = {},
+        expectedText: String = ""
     ): LiveSpeechSession {
+        expectedTextHint = expectedText
         return LiveSpeechSession(
             context = context,
             scope = scope,
             onPartialSegment = onPartialSegment,
             onReady = onReady,
             onRmsLevel = onRmsLevel,
-            onOfflineUnsupported = { markOfflineArabicUnsupported() }
+            onOfflineUnsupported = { markOfflineArabicUnsupported() },
+            expectedText = expectedText
         ).also { it.start() }
     }
 
@@ -311,7 +338,45 @@ open class DeviceListener(
             }
         }
 
-        internal fun buildBaseRecognitionIntent(preferOffline: Boolean = true): Intent {
+        const val READING_COMPLETE_SILENCE_MS = 3_500L
+        const val READING_POSSIBLY_COMPLETE_SILENCE_MS = 3_000L
+
+        private fun normalizedWordCount(text: String): Int {
+            val norm = ArabicTextUtils.normalizeForReading(text)
+            if (norm.isBlank()) return 0
+            return norm.split(Regex("\\s+")).count { it.isNotEmpty() }
+        }
+
+        internal fun chooseBetterPartial(previousBest: String, candidate: String): String {
+            val cleanCandidate = candidate.trim()
+            if (ArabicTextUtils.normalizeForReading(cleanCandidate).isBlank()) return previousBest
+            if (previousBest.isBlank()) return cleanCandidate
+            val prevWords = normalizedWordCount(previousBest)
+            val candWords = normalizedWordCount(cleanCandidate)
+            return if (candWords >= prevWords) cleanCandidate else previousBest
+        }
+
+        internal fun computeMinimumSpeechLengthMillis(
+            expectedText: String? = null,
+            minAudioDurationMs: Long = 0L
+        ): Long {
+            val wordCount = expectedText?.let { normalizedWordCount(it) }?.takeIf { it > 0 }
+                ?: expectedText?.trim()?.split(Regex("\\s+"))?.count { it.isNotBlank() }
+                ?: 0
+            val sentenceScaledMs = if (wordCount <= 0) {
+                5_000L
+            } else {
+                (2_500L + wordCount * 1_200L).coerceIn(4_500L, 20_000L)
+            }
+            return maxOf(sentenceScaledMs, minAudioDurationMs).coerceAtMost(30_000L)
+        }
+
+        internal fun buildBaseRecognitionIntent(
+            preferOffline: Boolean = true,
+            expectedText: String? = null,
+            minAudioDurationMs: Long = 0L
+        ): Intent {
+            val minLengthMs = computeMinimumSpeechLengthMillis(expectedText, minAudioDurationMs)
             return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -323,8 +388,18 @@ open class DeviceListener(
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 4000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    READING_COMPLETE_SILENCE_MS
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    READING_POSSIBLY_COMPLETE_SILENCE_MS
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                    minLengthMs
+                )
             }
         }
 
@@ -350,7 +425,8 @@ class LiveSpeechSession(
     private val onPartialSegment: (String) -> Unit,
     private val onReady: () -> Unit = {},
     private val onRmsLevel: (Float) -> Unit = {},
-    private val onOfflineUnsupported: () -> Unit = {}
+    private val onOfflineUnsupported: () -> Unit = {},
+    private val expectedText: String = ""
 ) {
     private var recognizer: SpeechRecognizer? = null
     private var usingOnlineRecognizer: Boolean = DeviceListener.forceOnlineRecognition
@@ -361,6 +437,7 @@ class LiveSpeechSession(
     private val collectedPrimaries = mutableListOf<String>()
     private val collectedAlternatives = mutableListOf<List<String>>()
     private var currentSegmentPartial: String = ""
+    private var bestSegmentPartial: String = ""
     private var lastNonBlankPartialSnapshot: String = ""
     private var lastFatalError: String? = null
     private var pendingFinalResult = CompletableDeferred<Unit>()
@@ -405,12 +482,18 @@ class LiveSpeechSession(
     }
 
     private fun commitDanglingPartialIfAny() {
-        val dangling = currentSegmentPartial.trim()
-        if (dangling.isNotEmpty()) {
+        val dangling = bestSegmentPartial.trim().ifEmpty { currentSegmentPartial.trim() }
+        if (ArabicTextUtils.normalizeForReading(dangling).isNotBlank()) {
             collectedPrimaries.add(dangling)
             collectedAlternatives.add(listOf(dangling))
             currentSegmentPartial = ""
-            onPartialSegment(collectedPrimaries.joinToString(" "))
+            bestSegmentPartial = ""
+            val full = collectedPrimaries.joinToString(" ")
+            lastNonBlankPartialSnapshot = DeviceListener.chooseBetterPartial(lastNonBlankPartialSnapshot, full)
+            onPartialSegment(full)
+        } else {
+            currentSegmentPartial = ""
+            bestSegmentPartial = ""
         }
     }
 
@@ -434,12 +517,13 @@ class LiveSpeechSession(
 
         override fun onPartialResults(partialResults: Bundle?) {
             val partial = DeviceListener.extractPartialText(partialResults)
-            if (partial.isNotEmpty()) {
+            if (ArabicTextUtils.normalizeForReading(partial).isNotBlank()) {
                 notifyReadyOnce()
-                currentSegmentPartial = partial
+                bestSegmentPartial = DeviceListener.chooseBetterPartial(bestSegmentPartial, partial)
+                currentSegmentPartial = bestSegmentPartial
                 val prefix = collectedPrimaries.joinToString(" ")
-                val full = if (prefix.isBlank()) partial else "$prefix $partial"
-                lastNonBlankPartialSnapshot = full
+                val full = if (prefix.isBlank()) currentSegmentPartial else "$prefix $currentSegmentPartial"
+                lastNonBlankPartialSnapshot = DeviceListener.chooseBetterPartial(lastNonBlankPartialSnapshot, full)
                 onPartialSegment(full)
             }
         }
@@ -449,13 +533,18 @@ class LiveSpeechSession(
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 .orEmpty()
                 .map { it.trim() }
-                .filter { it.isNotEmpty() }
+                .filter { ArabicTextUtils.normalizeForReading(it).isNotBlank() }
             val best = matches.firstOrNull().orEmpty()
             if (best.isNotEmpty()) {
+                val richPartial = bestSegmentPartial.trim()
+                val segAlts = (matches + listOfNotNull(richPartial.takeIf { it.isNotEmpty() })).distinct()
                 collectedPrimaries.add(best)
-                collectedAlternatives.add(matches)
+                collectedAlternatives.add(segAlts)
                 currentSegmentPartial = ""
-                onPartialSegment(collectedPrimaries.joinToString(" "))
+                bestSegmentPartial = ""
+                val full = collectedPrimaries.joinToString(" ")
+                lastNonBlankPartialSnapshot = DeviceListener.chooseBetterPartial(lastNonBlankPartialSnapshot, full)
+                onPartialSegment(full)
             } else {
                 commitDanglingPartialIfAny()
             }
@@ -490,7 +579,8 @@ class LiveSpeechSession(
 
             val recoverable = error == SpeechRecognizer.ERROR_NO_MATCH ||
                 error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
-                error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                error == SpeechRecognizer.ERROR_CLIENT
             if (sessionActive && recoverable) {
                 restartListeningSoon()
             } else if (sessionActive) {
@@ -506,7 +596,10 @@ class LiveSpeechSession(
     private fun startListeningOnce() {
         try {
             recognizer?.startListening(
-                DeviceListener.buildBaseRecognitionIntent(preferOffline = !usingOnlineRecognizer)
+                DeviceListener.buildBaseRecognitionIntent(
+                    preferOffline = !usingOnlineRecognizer,
+                    expectedText = expectedText
+                )
             )
             scheduleReadySafetyFallback()
         } catch (_: Exception) {
@@ -562,6 +655,7 @@ class LiveSpeechSession(
         sessionActive = false
         waitingForFinal = false
         currentSegmentPartial = ""
+        bestSegmentPartial = ""
         lastNonBlankPartialSnapshot = ""
         onRmsLevel(0f)
         scope.launch(Dispatchers.Main) {
