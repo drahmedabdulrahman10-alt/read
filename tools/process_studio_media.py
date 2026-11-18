@@ -242,6 +242,8 @@ def process_audio_file(
     prefix: str,
     out_dir: Path,
     dry_run: bool,
+    silence_db: int | None = None,
+    min_silence: float | None = None,
 ) -> bool:
     if expected_count <= 0:
         print(f"  [FAILED] {input_wav.name}: expected sentence count is {expected_count}")
@@ -249,10 +251,18 @@ def process_audio_file(
 
     total_duration = probe_duration(input_wav)
     chosen_midpoints: list[float] | None = None
-    used_noise = SILENCE_ATTEMPTS[0][0]
-    used_d = SILENCE_ATTEMPTS[0][1]
+    attempts = (
+        [(
+            silence_db if silence_db is not None else SILENCE_ATTEMPTS[0][0],
+            min_silence if min_silence is not None else SILENCE_ATTEMPTS[0][1],
+        )]
+        if (silence_db is not None or min_silence is not None)
+        else SILENCE_ATTEMPTS
+    )
+    used_noise = attempts[0][0]
+    used_d = attempts[0][1]
 
-    for noise_db, min_d in SILENCE_ATTEMPTS:
+    for noise_db, min_d in attempts:
         silences = detect_silences(input_wav, noise_db, min_d, total_duration)
         midpoints = choose_split_midpoints(silences, expected_count, total_duration)
         if midpoints is not None:
@@ -475,6 +485,18 @@ def parse_args(argv: list[str] | None = None, default_in: Path | None = None) ->
         action="store_true",
         help="Analyse audio and print segment tables without writing output files",
     )
+    parser.add_argument(
+        "--silence-db",
+        type=int,
+        default=None,
+        help="Optional per-run override for silence detection threshold in dB (e.g. -28 or -42)",
+    )
+    parser.add_argument(
+        "--min-silence",
+        type=float,
+        default=None,
+        help="Optional per-run override for minimum silence duration in seconds (e.g. 0.35)",
+    )
     return parser.parse_args(argv)
 
 
@@ -535,10 +557,26 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"Processing {text_id}:")
         if has_story:
-            if not process_audio_file(story_wav, story_count, "s", out_dir, args.dry_run):
+            if not process_audio_file(
+                story_wav,
+                story_count,
+                "s",
+                out_dir,
+                args.dry_run,
+                silence_db=args.silence_db,
+                min_silence=args.min_silence,
+            ):
                 failures += 1
         if has_dict:
-            if not process_audio_file(dict_wav, dict_count, "d", out_dir, args.dry_run):
+            if not process_audio_file(
+                dict_wav,
+                dict_count,
+                "d",
+                out_dir,
+                args.dry_run,
+                silence_db=args.silence_db,
+                min_silence=args.min_silence,
+            ):
                 failures += 1
         if has_cover and cover_in is not None:
             if not process_cover_file(cover_in, out_dir, use_webp, args.dry_run):

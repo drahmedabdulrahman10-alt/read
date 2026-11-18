@@ -1,6 +1,34 @@
 {
   "version": 1,
   "texts": {
+    "level1_breakfast": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level1_camping": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
     "level1_cycling": {
       "sentences": {
         "0": "s0.m4a",
@@ -30,6 +58,47 @@
       },
       "cover": "cover.webp"
     },
+    "level1_planting": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level1_workshop": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level2_carpenter": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
     "level2_engineer": {
       "sentences": {
         "0": "s0.m4a",
@@ -45,6 +114,20 @@
       },
       "cover": "cover.webp"
     },
+    "level2_friendship": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
     "level2_robot": {
       "sentences": {
         "0": "s0.m4a",
@@ -58,6 +141,63 @@
         "2": "d2.m4a"
       },
       "cover": "cover.webp"
+    },
+    "level2_swimming": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level2_telescope": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level3_archery": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level3_bakery": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a",
+        "5": "s5.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
     },
     "level3_desert": {
       "sentences": {
@@ -73,6 +213,21 @@
       },
       "cover": "cover.webp"
     },
+    "level3_newspaper": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a",
+        "5": "s5.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
     "level3_valley": {
       "sentences": {
         "0": "s0.m4a",
@@ -86,6 +241,198 @@
         "2": "d2.m4a"
       },
       "cover": "cover.webp"
+    },
+    "level3_weather_station": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level4_clay_jar": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a",
+        "5": "s5.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level4_coral_reefs": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a",
+        "5": "s5.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level4_mountain_compass": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a",
+        "5": "s5.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level4_sleep_focus": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a",
+        "5": "s5.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level4_solar_car": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a",
+        "5": "s5.m4a",
+        "6": "s6.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level4_team_rowing": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a",
+        "5": "s5.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level5_aflaj_water": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a",
+        "5": "s5.m4a",
+        "6": "s6.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level5_arabic_calligraphy": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a",
+        "5": "s5.m4a",
+        "6": "s6.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level5_hydration_body": {
+      "sentences": {},
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level5_ibn_al_haytham": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a",
+        "5": "s5.m4a",
+        "6": "s6.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level5_migratory_birds": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a",
+        "5": "s5.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
+    },
+    "level5_submarine_cables": {
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a",
+        "5": "s5.m4a",
+        "6": "s6.m4a"
+      },
+      "dictation": {
+        "0": "d0.m4a",
+        "1": "d1.m4a",
+        "2": "d2.m4a"
+      }
     }
   }
 }
