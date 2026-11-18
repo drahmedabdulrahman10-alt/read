@@ -206,6 +206,21 @@ class AppRepository(
         )
     }
 
+    suspend fun appendAttemptEngineNote(
+        attemptId: Long,
+        extraNote: String
+    ) {
+        val clean = extraNote.trim()
+        if (attemptId <= 0L || clean.isEmpty()) return
+        val existing = db.readingAttemptLogDao().getById(attemptId) ?: return
+        val combined = if (existing.engineNote.isNullOrBlank()) {
+            clean
+        } else {
+            "${existing.engineNote} | $clean"
+        }
+        db.readingAttemptLogDao().updateEngineNote(attemptId, combined)
+    }
+
     suspend fun recordReadingSessionSummary(
         textId: String,
         readingNumber: Int,

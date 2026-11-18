@@ -119,6 +119,10 @@ fun LabScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                item(key = "lab_diagnostics") {
+                    LabDiagnosticsCard(diagnostics = state.diagnostics)
+                }
+
                 if (!state.statusMessage.isNullOrBlank()) {
                     item {
                         Surface(
@@ -306,5 +310,52 @@ fun LabScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LabDiagnosticsCard(diagnostics: LabDiagnosticsUi) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("lab_diagnostics_card"),
+        colors = CardDefaults.cardColors(containerColor = WarmSurface),
+        border = BorderStroke(1.dp, LearnerBlue.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "تشخيص",
+                style = MaterialTheme.typography.titleMedium,
+                color = LearnerBlue
+            )
+            DiagnosticRow(label = "حزمة محرّك النطق (TTS)", value = diagnostics.ttsEnginePackage)
+            DiagnosticRow(
+                label = "توفّر العربية والصوت المختار",
+                value = "${diagnostics.ttsArabicAvailability} · الصوت: ${diagnostics.ttsChosenVoiceName}"
+            )
+            DiagnosticRow(label = "وضع التعرّف على الكلام", value = diagnostics.recognizerModeSummary)
+            DiagnosticRow(label = "الذكاء الاصطناعي", value = diagnostics.aiEnabledSummary)
+            DiagnosticRow(label = "النماذج المُعدّة", value = diagnostics.configuredModelsSummary)
+            DiagnosticRow(label = "آخر خطأ Gemini والزمن", value = diagnostics.lastGeminiErrorSummary)
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticRow(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MutedNavy
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = DeepNavy
+        )
     }
 }

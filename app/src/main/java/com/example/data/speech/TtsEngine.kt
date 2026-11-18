@@ -2,17 +2,30 @@ package com.example.data.speech
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.os.Build
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.UUID
+
+data class TtsDiagnostics(
+    val enginePackage: String = "initializing",
+    val arabicAvailability: String = "initializing",
+    val chosenVoiceName: String? = null,
+    val isReady: Boolean = false,
+    val arabicMissingOrUnsupported: Boolean = false
+)
 
 class TtsEngine(private val context: Context) {
     private val appContext = context.applicationContext
@@ -31,6 +44,9 @@ class TtsEngine(private val context: Context) {
     private val _arabicUnavailable = MutableStateFlow(false)
     val arabicUnavailable: StateFlow<Boolean> = _arabicUnavailable.asStateFlow()
 
+    private val _diagnostics = MutableStateFlow(TtsDiagnostics())
+    val diagnostics: StateFlow<TtsDiagnostics> = _diagnostics.asStateFlow()
+
     private var activeWordRanges: List<IntRange> = emptyList()
     private var onWordIndexCallback: ((Int) -> Unit)? = null
     private var onSentenceDoneCallback: (() -> Unit)? = null
@@ -46,6 +62,20 @@ class TtsEngine(private val context: Context) {
         }
     }
 
+    suspend fun awaitReady(timeoutMs: Long = 3_000L): Boolean {
+        if (isReady && tts != null) return true
+        if (!initializing) {
+            initializeEngine()
+        }
+        val ready = withTimeoutOrNull(timeoutMs) {
+            while (initializing) {
+                delay(60L)
+            }
+            isReady && tts != null
+        } ?: false
+        return ready
+    }
+
     private fun initializeEngine() {
         initializing = true
         mainScope.launch {
@@ -54,7 +84,7 @@ class TtsEngine(private val context: Context) {
             if (isGoogleTtsInstalled(appContext)) {
                 initGoogleThenFallback()
             } else {
-                initDefaultEngine()
+                initDefaultEngine(previousDiag = null)
             }
         }
     }
@@ -66,71 +96,201 @@ class TtsEngine(private val context: Context) {
                 appContext,
                 { status ->
                     val engine = googleEngine
-                    if (status == TextToSpeech.SUCCESS && engine != null && configureArabicLanguage(engine)) {
-                        tts = engine
-                        isReady = true
-                        initializing = false
-                        _ttsAvailable.value = true
-                        _arabicUnavailable.value = false
-                        setupListener(engine)
+                    if (status == TextToSpeech.SUCCESS && engine != null) {
+                        val configResult = configureArabicLanguageAndVoice(engine, GOOGLE_TTS_PACKAGE)
+                        if (configResult.usable) {
+                            applyConfiguredEngine(engine, configResult)
+                        } else {
+                            val defaultPkg = runCatching { engine.defaultEngine }.getOrNull()
+                            runCatching { engine.shutdown() }
+                            if (!defaultPkg.isNullOrBlank() && defaultPkg != GOOGLE_TTS_PACKAGE) {
+                                initDefaultEngine(previousDiag = configResult.diagnostics)
+                            } else {
+                                markArabicUnavailable(configResult.diagnostics)
+                            }
+                        }
                     } else {
+                        Log.w(LOG_TAG, "TextToSpeech Google bind failed: status=$status")
                         runCatching { engine?.shutdown() }
-                        initDefaultEngine()
+                        initDefaultEngine(previousDiag = null)
                     }
                 },
                 GOOGLE_TTS_PACKAGE
             )
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(LOG_TAG, "TextToSpeech Google init exception: ${e.message}")
             runCatching { googleEngine?.shutdown() }
-            initDefaultEngine()
+            initDefaultEngine(previousDiag = null)
         }
     }
 
-    private fun initDefaultEngine() {
+    private fun initDefaultEngine(previousDiag: TtsDiagnostics?) {
         var defaultEngine: TextToSpeech? = null
         try {
             defaultEngine = TextToSpeech(appContext) { status ->
                 val engine = defaultEngine
-                if (status == TextToSpeech.SUCCESS && engine != null && configureArabicLanguage(engine)) {
-                    tts = engine
-                    isReady = true
-                    initializing = false
-                    _ttsAvailable.value = true
-                    _arabicUnavailable.value = false
-                    setupListener(engine)
+                if (status == TextToSpeech.SUCCESS && engine != null) {
+                    val pkg = runCatching { engine.defaultEngine }.getOrNull()
+                        ?.takeIf { it.isNotBlank() } ?: "default"
+                    val configResult = configureArabicLanguageAndVoice(engine, pkg)
+                    if (configResult.usable) {
+                        applyConfiguredEngine(engine, configResult)
+                    } else {
+                        runCatching { engine.shutdown() }
+                        markArabicUnavailable(previousDiag ?: configResult.diagnostics)
+                    }
                 } else {
+                    Log.w(LOG_TAG, "TextToSpeech default bind failed: status=$status")
                     runCatching { engine?.shutdown() }
-                    tts = null
-                    isReady = false
-                    initializing = false
-                    _ttsAvailable.value = false
-                    _arabicUnavailable.value = true
+                    markArabicUnavailable(
+                        previousDiag ?: TtsDiagnostics(
+                            enginePackage = "none",
+                            arabicAvailability = "INIT_ERROR($status)",
+                            chosenVoiceName = null,
+                            isReady = false,
+                            arabicMissingOrUnsupported = true
+                        )
+                    )
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(LOG_TAG, "TextToSpeech default init exception: ${e.message}")
             runCatching { defaultEngine?.shutdown() }
-            tts = null
-            isReady = false
-            initializing = false
-            _ttsAvailable.value = false
-            _arabicUnavailable.value = true
+            markArabicUnavailable(
+                previousDiag ?: TtsDiagnostics(
+                    enginePackage = "none",
+                    arabicAvailability = "EXCEPTION(${e.javaClass.simpleName})",
+                    chosenVoiceName = null,
+                    isReady = false,
+                    arabicMissingOrUnsupported = true
+                )
+            )
         }
     }
 
-    private fun configureArabicLanguage(engine: TextToSpeech): Boolean {
-        val candidates = listOf(
-            Locale("ar", "SA"),
-            Locale("ar"),
-            Locale("ar", "EG")
-        )
-        for (locale in candidates) {
-            val res = runCatching { engine.setLanguage(locale) }
-                .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
-            if (res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED) {
-                return true
-            }
+    private data class ArabicConfigOutcome(
+        val usable: Boolean,
+        val diagnostics: TtsDiagnostics
+    )
+
+    private fun applyConfiguredEngine(engine: TextToSpeech, outcome: ArabicConfigOutcome) {
+        runCatching {
+            engine.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
         }
-        return false
+        tts = engine
+        isReady = true
+        initializing = false
+        _ttsAvailable.value = true
+        _arabicUnavailable.value = outcome.diagnostics.arabicMissingOrUnsupported
+        _diagnostics.value = outcome.diagnostics.copy(isReady = true)
+        setupListener(engine)
+    }
+
+    private fun markArabicUnavailable(diag: TtsDiagnostics) {
+        tts = null
+        isReady = false
+        initializing = false
+        _ttsAvailable.value = false
+        _arabicUnavailable.value = true
+        _diagnostics.value = diag.copy(isReady = false, arabicMissingOrUnsupported = true)
+    }
+
+    private fun configureArabicLanguageAndVoice(
+        engine: TextToSpeech,
+        enginePackage: String
+    ): ArabicConfigOutcome {
+        val localeAr = Locale("ar")
+        val localeArSa = Locale("ar", "SA")
+        val localeArEg = Locale("ar", "EG")
+        val probedLocales = listOf(
+            "ar" to localeAr,
+            "ar-SA" to localeArSa,
+            "ar-EG" to localeArEg
+        )
+
+        val availabilityByTag = probedLocales.map { (tag, loc) ->
+            val code = runCatching { engine.isLanguageAvailable(loc) }
+                .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            Triple(tag, loc, code)
+        }
+
+        val availabilitySummary = availabilityByTag.joinToString(", ") { (tag, _, code) ->
+            "$tag=${availabilityCodeLabel(code)}"
+        }
+
+        val allVoices = runCatching { engine.voices?.toList().orEmpty() }.getOrDefault(emptyList())
+        val arabicVoices = allVoices.filter { v ->
+            v.locale?.language?.equals("ar", ignoreCase = true) == true
+        }
+        val installedArabicVoices = arabicVoices.filter { v ->
+            v.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) != true
+        }
+        val chosenVoice = pickBestArabicVoice(installedArabicVoices)
+
+        val firstSupportedLocale = availabilityByTag
+            .firstOrNull { (_, _, code) -> isPositiveAvailability(code) }
+            ?.second
+
+        val allVoicesUninstalled = arabicVoices.isNotEmpty() && installedArabicVoices.isEmpty()
+        val langMissingOrUnsupported = firstSupportedLocale == null && chosenVoice == null
+
+        if (langMissingOrUnsupported || allVoicesUninstalled) {
+            val effectiveSummary = if (allVoicesUninstalled && firstSupportedLocale != null) {
+                "$availabilitySummary [voices=${arabicVoices.size}, installed=0 -> LANG_MISSING_DATA]"
+            } else {
+                availabilitySummary
+            }
+            Log.i(
+                LOG_TAG,
+                "TextToSpeech Arabic availability: engine=$enginePackage $effectiveSummary chosenVoice=none usable=false"
+            )
+            return ArabicConfigOutcome(
+                usable = false,
+                diagnostics = TtsDiagnostics(
+                    enginePackage = enginePackage,
+                    arabicAvailability = effectiveSummary,
+                    chosenVoiceName = null,
+                    isReady = false,
+                    arabicMissingOrUnsupported = true
+                )
+            )
+        }
+
+        val targetLocale = chosenVoice?.locale ?: firstSupportedLocale ?: localeArSa
+        runCatching { engine.setLanguage(targetLocale) }
+        var appliedVoiceName: String? = null
+        if (chosenVoice != null) {
+            val setVoiceRes = runCatching { engine.setVoice(chosenVoice) }
+                .getOrDefault(TextToSpeech.ERROR)
+            if (setVoiceRes == TextToSpeech.SUCCESS) {
+                appliedVoiceName = chosenVoice.name
+            } else {
+                appliedVoiceName = runCatching { engine.voice?.name }.getOrNull() ?: chosenVoice.name
+            }
+        } else {
+            appliedVoiceName = runCatching { engine.voice?.name }.getOrNull()
+        }
+
+        Log.i(
+            LOG_TAG,
+            "TextToSpeech Arabic availability: engine=$enginePackage $availabilitySummary chosenVoice=${appliedVoiceName ?: "default"} totalArVoices=${arabicVoices.size} installedArVoices=${installedArabicVoices.size} usable=true"
+        )
+
+        return ArabicConfigOutcome(
+            usable = true,
+            diagnostics = TtsDiagnostics(
+                enginePackage = enginePackage,
+                arabicAvailability = availabilitySummary,
+                chosenVoiceName = appliedVoiceName,
+                isReady = true,
+                arabicMissingOrUnsupported = false
+            )
+        )
     }
 
     private fun setupListener(engine: TextToSpeech) {
@@ -193,6 +353,10 @@ class TtsEngine(private val context: Context) {
         onWordIndex: (Int) -> Unit = {},
         onDone: () -> Unit = {}
     ) {
+        Log.d(
+            LOG_TAG,
+            "TextToSpeech speakSentence: len=${sentence.length} rate=$speechRate isReady=$isReady engine=${_diagnostics.value.enginePackage} voice=${_diagnostics.value.chosenVoiceName ?: "none"}"
+        )
         if (!isReady) {
             retryInitIfNeeded()
             onDone()
@@ -208,6 +372,7 @@ class TtsEngine(private val context: Context) {
         val res = tts?.speak(sentence, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
             ?: TextToSpeech.ERROR
         if (res == TextToSpeech.ERROR) {
+            Log.w(LOG_TAG, "TextToSpeech speakSentence returned ERROR")
             currentUtteranceId = null
             onSentenceDoneCallback = null
             onDone()
@@ -225,6 +390,10 @@ class TtsEngine(private val context: Context) {
         speechRate: Float = 0.9f,
         onDone: () -> Unit = {}
     ): Boolean {
+        Log.d(
+            LOG_TAG,
+            "TextToSpeech speakWord: word='$word' rate=$speechRate isReady=$isReady engine=${_diagnostics.value.enginePackage} voice=${_diagnostics.value.chosenVoiceName ?: "none"}"
+        )
         if (word.isBlank()) {
             onDone()
             return false
@@ -243,6 +412,7 @@ class TtsEngine(private val context: Context) {
         val res = tts?.speak(word, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
             ?: TextToSpeech.ERROR
         if (res == TextToSpeech.ERROR) {
+            Log.w(LOG_TAG, "TextToSpeech speakWord returned ERROR for '$word'")
             currentUtteranceId = null
             onSentenceDoneCallback = null
             onDone()
@@ -281,8 +451,49 @@ class TtsEngine(private val context: Context) {
     }
 
     companion object {
+        const val LOG_TAG = "QiraaTextToSpeech"
         const val GOOGLE_TTS_PACKAGE = "com.google.android.tts"
         const val TTS_SETTINGS_ACTION = "com.android.settings.TTS_SETTINGS"
+
+        internal fun isPositiveAvailability(code: Int): Boolean {
+            return code >= TextToSpeech.LANG_AVAILABLE &&
+                code != TextToSpeech.LANG_MISSING_DATA &&
+                code != TextToSpeech.LANG_NOT_SUPPORTED
+        }
+
+        internal fun availabilityCodeLabel(code: Int): String = when (code) {
+            TextToSpeech.LANG_AVAILABLE -> "LANG_AVAILABLE(0)"
+            TextToSpeech.LANG_COUNTRY_AVAILABLE -> "LANG_COUNTRY_AVAILABLE(1)"
+            TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE -> "LANG_COUNTRY_VAR_AVAILABLE(2)"
+            TextToSpeech.LANG_MISSING_DATA -> "LANG_MISSING_DATA(-1)"
+            TextToSpeech.LANG_NOT_SUPPORTED -> "LANG_NOT_SUPPORTED(-2)"
+            else -> "CODE($code)"
+        }
+
+        internal fun pickBestArabicVoice(installedArabicVoices: List<Voice>): Voice? {
+            if (installedArabicVoices.isEmpty()) return null
+            return installedArabicVoices.sortedWith(
+                compareBy<Voice>(
+                    // 1. Prefer offline/local voices over network-dependent voices
+                    { it.isNetworkConnectionRequired },
+                    // 2. Prefer concrete voices (e.g. ar-xa-x-*-local) over generic *-language alias
+                    { it.name.endsWith("-language", ignoreCase = true) },
+                    // 3. Prefer standard/pan-Arabic (SA, XA, 001) and EG
+                    { voice ->
+                        val country = voice.locale?.country?.uppercase(Locale.ROOT).orEmpty()
+                        when (country) {
+                            "SA", "XA", "001", "" -> 0
+                            "EG" -> 1
+                            else -> 2
+                        }
+                    },
+                    // 4. Higher quality first
+                    { -it.quality },
+                    // 5. Deterministic tie-breaker
+                    { it.name }
+                )
+            ).firstOrNull()
+        }
 
         internal fun isGoogleTtsInstalled(context: Context): Boolean {
             val pm = context.packageManager

@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiProvider
+import com.example.data.ai.GeminiCallException
+import com.example.data.ai.GeminiProvider
 import com.example.data.ai.SentenceAiFeedback
 import com.example.data.content.BundledContent
 import com.example.data.local.AppRepository
@@ -17,6 +19,7 @@ import com.example.data.speech.TtsEngine
 import com.example.data.speech.WavRecorder
 import com.example.data.speech.WordSpeaker
 import com.example.domain.model.MasteryConfig
+import com.example.domain.model.SpeechEngineMode
 import com.example.domain.model.StoryText
 import com.example.domain.model.WordResult
 import com.example.domain.model.WordStatus
@@ -27,6 +30,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +40,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
@@ -57,7 +63,8 @@ data class SentenceAttemptRecord(
     val extraWords: List<String>,
     val durationMs: Long,
     val isLoadingAiFeedback: Boolean = false,
-    val aiFeedback: SentenceAiFeedback? = null
+    val aiFeedback: SentenceAiFeedback? = null,
+    val aiFeedbackError: String? = null
 )
 
 data class ReadingRunSummary(
@@ -89,6 +96,7 @@ data class ReadingUiState(
     val isTranscribing: Boolean = false,
     val livePartialText: String = "",
     val listenError: String? = null,
+    val listenParentTip: String? = null,
     val sentenceAttempts: List<SentenceAttemptRecord> = emptyList(),
     // Step 3: Fix wrong words
     val isRetryingWrongWords: Boolean = false,
@@ -125,6 +133,7 @@ class ReadingViewModel(
     private val sessionStartedAt = System.currentTimeMillis()
     private var practiceLogged = false
     private var modelPlaybackJob: Job? = null
+    private val feedbackJobs = mutableMapOf<String, Job>()
 
     init {
         val story = repository.getTextById(textId)
@@ -200,7 +209,8 @@ class ReadingViewModel(
                 isMicReady = false,
                 micRmsLevel = 0f,
                 isRetryingWrongWords = false,
-                listenError = null
+                listenError = null,
+                listenParentTip = null
             )
         }
         if (step == ReadingStep.COMPREHEND) {
@@ -232,147 +242,117 @@ class ReadingViewModel(
         val aiReady = settings.aiEnabled && settings.hasApiKey
 
         modelPlaybackJob = viewModelScope.launch {
-            fun fetchSentenceAsync(index: Int): Deferred<Result<File>> = async {
-                try {
-                    aiProvider.generateTtsAudio(
-                        textId = story.id,
-                        sentenceIndex = index,
-                        text = story.sentences[index].text,
-                        modelId = settings.modelsConfig.ttsModel,
-                        voiceName = settings.modelsConfig.ttsVoice
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    Result.failure(t)
-                }
-            }
-
-            var geminiFailed = false
-            var prefetchedIdx: Int? = null
-            var prefetchedDeferred: Deferred<Result<File>>? = null
-
-            fun maybePrefetchNext(nextIdx: Int) {
-                if (!aiReady || geminiFailed || nextIdx >= story.sentences.size) return
-                if (bundledContent.sentenceAudio(story.id, nextIdx) != null) return
-                prefetchedIdx = nextIdx
-                prefetchedDeferred = fetchSentenceAsync(nextIdx)
-            }
-
-            maybePrefetchNext(0)
-
-            for (idx in story.sentences.indices) {
-                ensureActive()
-                _uiState.update {
-                    it.copy(
-                        listenSentenceIdx = idx,
-                        listenWordIdx = -1,
-                        isPlayingModel = true
-                    )
-                }
-
-                val bundledAsset = bundledContent.sentenceAudio(story.id, idx)
-                if (bundledAsset != null) {
-                    maybePrefetchNext(idx + 1)
-                    val speed = if (_uiState.value.slowMode) GEMINI_SLOW_SPEED else 1.0f
-                    val playRes = awaitAudioPlayback { onCompletion, onError ->
-                        audioPlayer.playAsset(
-                            context = appContext,
-                            assetPath = bundledAsset,
-                            speed = speed,
-                            onCompletion = onCompletion,
-                            onError = onError
+            try {
+                runSentenceNarrationSequence(
+                    sentenceTexts = story.sentences.map { it.text },
+                    aiReady = aiReady,
+                    bundledAssetForIndex = { idx -> bundledContent.sentenceAudio(story.id, idx) },
+                    fetchGeminiWav = { idx, text ->
+                        aiProvider.generateTtsAudio(
+                            textId = story.id,
+                            sentenceIndex = idx,
+                            text = text,
+                            modelId = settings.modelsConfig.ttsModel,
+                            voiceName = settings.modelsConfig.ttsVoice
                         )
-                    }
-                    ensureActive()
-                    if (playRes.isSuccess) {
-                        continue
-                    }
-                }
-
-                if (aiReady && !geminiFailed) {
-                    val currentDeferred = if (prefetchedIdx == idx && prefetchedDeferred != null) {
-                        prefetchedDeferred!!
-                    } else {
-                        prefetchedDeferred?.cancel()
-                        fetchSentenceAsync(idx)
-                    }
-                    prefetchedIdx = null
-                    prefetchedDeferred = null
-
-                    val ttsRes = currentDeferred.await()
-                    ensureActive()
-
-                    val wavFile = ttsRes.getOrNull()
-                    if (wavFile != null) {
-                        maybePrefetchNext(idx + 1)
+                    },
+                    onSentenceStarting = { idx ->
+                        _uiState.update {
+                            it.copy(
+                                listenSentenceIdx = idx,
+                                listenWordIdx = -1,
+                                isPlayingModel = true
+                            )
+                        }
+                    },
+                    playBundledAsset = { assetPath ->
                         val speed = if (_uiState.value.slowMode) GEMINI_SLOW_SPEED else 1.0f
-                        val playRes = awaitAudioPlayback { onCompletion, onError ->
+                        awaitAudioPlayback { onCompletion, onError ->
+                            audioPlayer.playAsset(
+                                context = appContext,
+                                assetPath = assetPath,
+                                speed = speed,
+                                onCompletion = onCompletion,
+                                onError = onError
+                            )
+                        }.isSuccess
+                    },
+                    playWavFile = { wavFile ->
+                        val speed = if (_uiState.value.slowMode) GEMINI_SLOW_SPEED else 1.0f
+                        awaitAudioPlayback { onCompletion, onError ->
                             audioPlayer.play(
                                 file = wavFile,
                                 speed = speed,
                                 onCompletion = onCompletion,
                                 onError = onError
                             )
-                        }
-                        ensureActive()
-                        if (playRes.isSuccess) {
-                            continue
-                        }
+                        }.isSuccess
+                    },
+                    speakAndroidTts = { text ->
+                        speakSingleSentenceViaTts(text)
                     }
-                    // Silent fallback to local Android TTS
-                    geminiFailed = true
-                    prefetchedDeferred?.cancel()
-                    prefetchedDeferred = null
-                }
-
-                speakSingleSentenceViaTts(story.sentences[idx].text)
-                ensureActive()
+                )
+            } finally {
+                _uiState.update { it.copy(isPlayingModel = false, listenWordIdx = -1) }
             }
-
-            _uiState.update { it.copy(isPlayingModel = false, listenWordIdx = -1) }
         }
     }
 
     private suspend fun awaitAudioPlayback(
         start: (onCompletion: () -> Unit, onError: (String) -> Unit) -> Unit
-    ): Result<Unit> = suspendCancellableCoroutine { cont ->
-        cont.invokeOnCancellation {
-            audioPlayer.stop()
-        }
-        start(
-            {
-                if (cont.isActive) {
-                    cont.resume(Result.success(Unit))
+    ): Result<Unit> {
+        return withTimeoutOrNull(30_000L) {
+            suspendCancellableCoroutine<Result<Unit>> { cont ->
+                cont.invokeOnCancellation {
+                    audioPlayer.stop()
                 }
-            },
-            { msg ->
-                if (cont.isActive) {
-                    cont.resume(Result.failure(IllegalStateException(msg)))
-                }
+                start(
+                    {
+                        if (cont.isActive) {
+                            cont.resume(Result.success(Unit))
+                        }
+                    },
+                    { msg ->
+                        if (cont.isActive) {
+                            cont.resume(Result.failure(IllegalStateException(msg)))
+                        }
+                    }
+                )
             }
-        )
+        } ?: run {
+            audioPlayer.stop()
+            Result.failure(IllegalStateException("انتهت مهلة تشغيل الصوت."))
+        }
     }
 
-    private suspend fun speakSingleSentenceViaTts(sentenceText: String) =
-        suspendCancellableCoroutine<Unit> { cont ->
-            cont.invokeOnCancellation {
-                ttsEngine.stop()
-            }
-            val rate = if (_uiState.value.slowMode) 0.72f else 1.0f
-            ttsEngine.speakSentence(
-                sentence = sentenceText,
-                speechRate = rate,
-                onWordIndex = { wIdx ->
-                    _uiState.update { it.copy(listenWordIdx = wIdx) }
-                },
-                onDone = {
-                    if (cont.isActive) {
-                        cont.resume(Unit)
-                    }
+    private suspend fun speakSingleSentenceViaTts(sentenceText: String) {
+        ttsEngine.awaitReady(timeoutMs = 2_500L)
+        val timeoutMs = (sentenceText.length * 180L).coerceIn(6_000L, 25_000L)
+        val finished = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                cont.invokeOnCancellation {
+                    ttsEngine.stop()
                 }
-            )
+                val rate = if (_uiState.value.slowMode) 0.72f else 1.0f
+                ttsEngine.speakSentence(
+                    sentence = sentenceText,
+                    speechRate = rate,
+                    onWordIndex = { wIdx ->
+                        _uiState.update { it.copy(listenWordIdx = wIdx) }
+                    },
+                    onDone = {
+                        if (cont.isActive) {
+                            cont.resume(true)
+                        }
+                    }
+                )
+            }
         }
+        if (finished == null) {
+            ttsEngine.stop()
+            _uiState.update { it.copy(listenWordIdx = -1) }
+        }
+    }
 
     private fun stopModelPlaybackOnly() {
         modelPlaybackJob?.cancel()
@@ -401,6 +381,56 @@ class ReadingViewModel(
         return capture.alternatives.any { ArabicTextUtils.normalizeForReading(it).isNotBlank() }
     }
 
+    private fun applyDevicePartialFallbackIfNeeded(
+        capture: ReadingCaptureResult,
+        lastPartial: String
+    ): ReadingCaptureResult {
+        if (hasHeardAnySpeech(capture)) return capture
+        if (capture.effectiveMode != SpeechEngineMode.DEVICE) return capture
+        val partialClean = lastPartial.trim()
+        if (ArabicTextUtils.normalizeForReading(partialClean).isBlank()) return capture
+        val updatedNote = listOfNotNull(
+            capture.engineNote,
+            "تم الاعتماد على آخر نتيجة جزئية مسموعة"
+        ).joinToString(" | ").ifBlank { null }
+        return capture.copy(
+            primaryTranscript = partialClean,
+            alternatives = listOf(partialClean),
+            deviceTranscript = partialClean,
+            engineNote = updatedNote,
+            errorMessage = null
+        )
+    }
+
+    private suspend fun handleEmptySpeechOrLogDiagnostic(
+        textId: String,
+        sentenceId: String,
+        expectedSentence: String,
+        capture: ReadingCaptureResult
+    ) {
+        if (capture.effectiveMode != SpeechEngineMode.DEVICE && !capture.engineNote.isNullOrBlank()) {
+            repository.logReadingAttempt(
+                textId = textId,
+                sentenceId = sentenceId,
+                expectedSentence = expectedSentence,
+                engineMode = capture.effectiveMode,
+                deviceTranscript = capture.deviceTranscript,
+                geminiTranscript = capture.geminiTranscript,
+                alternatives = capture.alternatives,
+                wordResults = emptyList(),
+                extraWords = emptyList(),
+                durationMs = capture.durationMs,
+                wavFileName = capture.wavFileName,
+                engineNote = capture.engineNote
+            )
+        } else {
+            deleteUnloggedWavIfAny(capture.wavFileName)
+        }
+    }
+
+    private fun parentTipForEmptyCapture(capture: ReadingCaptureResult): String? =
+        if (capture.effectiveMode == SpeechEngineMode.DEVICE) DEVICE_HESITANT_PARENT_TIP_AR else null
+
     private fun deleteUnloggedWavIfAny(wavFileName: String?) {
         if (!wavFileName.isNullOrBlank()) {
             runCatching { WavRecorder.getRecordingFile(appContext, wavFileName).delete() }
@@ -417,7 +447,8 @@ class ReadingViewModel(
                 isMicReady = false,
                 micRmsLevel = 0f,
                 livePartialText = "",
-                listenError = null
+                listenError = null,
+                listenParentTip = null
             )
         }
         readingCoordinator.startCapture(
@@ -439,6 +470,7 @@ class ReadingViewModel(
         val story = _uiState.value.story ?: return
         val idx = _uiState.value.readSentenceIdx
         val sentence = story.sentences.getOrNull(idx) ?: return
+        val lastPartial = _uiState.value.livePartialText
 
         _uiState.update {
             it.copy(
@@ -450,14 +482,16 @@ class ReadingViewModel(
         }
 
         viewModelScope.launch {
-            val capture = readingCoordinator.stopAndTranscribe()
+            val rawCapture = readingCoordinator.stopAndTranscribe()
+            val capture = applyDevicePartialFallbackIfNeeded(rawCapture, lastPartial)
             if (!hasHeardAnySpeech(capture)) {
-                deleteUnloggedWavIfAny(capture.wavFileName)
+                handleEmptySpeechOrLogDiagnostic(story.id, sentence.id, sentence.text, capture)
                 _uiState.update {
                     it.copy(
                         isTranscribing = false,
                         livePartialText = "",
-                        listenError = EMPTY_SPEECH_RETRY_MESSAGE
+                        listenError = EMPTY_SPEECH_RETRY_MESSAGE,
+                        listenParentTip = parentTipForEmptyCapture(capture)
                     )
                 }
                 return@launch
@@ -548,6 +582,11 @@ class ReadingViewModel(
         }
     }
 
+    private fun formatGeminiFailureForEngineNote(defaultOp: String, err: Throwable): String {
+        return (err as? GeminiCallException)?.diagnostic?.toEngineNoteEntry()
+            ?: "Gemini[$defaultOp]: ${err.message ?: err.javaClass.simpleName}"
+    }
+
     private fun fetchSentenceAiFeedbackAsync(
         attemptId: Long,
         sentenceId: String,
@@ -556,18 +595,62 @@ class ReadingViewModel(
         wordResults: List<WordResult>,
         modelId: String
     ) {
-        viewModelScope.launch {
-            val feedback = aiProvider.generateSentenceReadingFeedback(
-                expectedSentence = expectedSentence,
-                verbatimTranscript = verbatimTranscript,
-                wordResults = wordResults,
-                modelId = modelId
-            ).getOrNull()?.takeIf { it.noteAr.isNotBlank() }
+        feedbackJobs[sentenceId]?.cancel()
+        val startMs = System.currentTimeMillis()
+        feedbackJobs[sentenceId] = viewModelScope.launch {
+            var resolvedFeedback: SentenceAiFeedback? = null
+            var resolvedErrorAr: String? = null
+            var engineNoteFailure: String? = null
+
+            try {
+                val res = withTimeout(GeminiProvider.TIMEOUT_TEACHER_NOTE_MS + 3_000L) {
+                    aiProvider.generateSentenceReadingFeedback(
+                        expectedSentence = expectedSentence,
+                        verbatimTranscript = verbatimTranscript,
+                        wordResults = wordResults,
+                        modelId = modelId
+                    )
+                }
+                res.fold(
+                    onSuccess = { fb ->
+                        if (fb.noteAr.isNotBlank()) {
+                            resolvedFeedback = fb
+                        } else {
+                            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                            resolvedErrorAr = "لم تصل ملاحظة واضحة من المعلّم الذكي."
+                            engineNoteFailure = "Gemini[teacher_note]: parse_error (${elapsed}ms)"
+                        }
+                    },
+                    onFailure = { err ->
+                        resolvedErrorAr = err.message?.takeIf { it.isNotBlank() }
+                            ?: "تعذّر إعداد ملاحظة المعلّم الذكي حاليًا."
+                        engineNoteFailure = formatGeminiFailureForEngineNote("teacher_note", err)
+                    }
+                )
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                resolvedErrorAr = "انتهت مهلة إعداد ملاحظة المعلّم الذكي."
+                engineNoteFailure = "Gemini[teacher_note]: timeout (${elapsed}ms)"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                resolvedErrorAr = "تعذّر إعداد ملاحظة المعلّم الذكي حاليًا."
+                engineNoteFailure = "Gemini[teacher_note]: error ${t.javaClass.simpleName} (${elapsed}ms)"
+            }
+
+            if (!engineNoteFailure.isNullOrBlank()) {
+                runCatching { repository.appendAttemptEngineNote(attemptId, engineNoteFailure!!) }
+            }
 
             _uiState.update { state ->
                 val updated = state.sentenceAttempts.map { rec ->
                     if (rec.sentenceId == sentenceId && rec.attemptId == attemptId) {
-                        rec.copy(isLoadingAiFeedback = false, aiFeedback = feedback)
+                        rec.copy(
+                            isLoadingAiFeedback = false,
+                            aiFeedback = resolvedFeedback,
+                            aiFeedbackError = if (resolvedFeedback != null) null else resolvedErrorAr
+                        )
                     } else {
                         rec
                     }
@@ -575,6 +658,34 @@ class ReadingViewModel(
                 state.copy(sentenceAttempts = updated)
             }
         }
+    }
+
+    fun retrySentenceAiFeedback(sentenceId: String) {
+        val state = _uiState.value
+        val settings = state.settings
+        if (!settings.aiEnabled || !settings.hasApiKey) return
+        val rec = state.sentenceAttempts.firstOrNull { it.sentenceId == sentenceId } ?: return
+        _uiState.update { cur ->
+            cur.copy(
+                sentenceAttempts = cur.sentenceAttempts.map { item ->
+                    if (item.sentenceId == sentenceId && item.attemptId == rec.attemptId) {
+                        item.copy(
+                            isLoadingAiFeedback = true,
+                            aiFeedback = null,
+                            aiFeedbackError = null
+                        )
+                    } else item
+                }
+            )
+        }
+        fetchSentenceAiFeedbackAsync(
+            attemptId = rec.attemptId,
+            sentenceId = rec.sentenceId,
+            expectedSentence = rec.expectedSentence,
+            verbatimTranscript = rec.transcriptUsed,
+            wordResults = rec.words,
+            modelId = settings.modelsConfig.coachModel
+        )
     }
 
     fun advanceFromCurrentReadSentence() {
@@ -596,7 +707,8 @@ class ReadingViewModel(
                 isMicReady = false,
                 micRmsLevel = 0f,
                 livePartialText = "",
-                listenError = null
+                listenError = null,
+                listenParentTip = null
             )
         }
     }
@@ -656,6 +768,7 @@ class ReadingViewModel(
                 isMicReady = false,
                 micRmsLevel = 0f,
                 retryMessage = null,
+                listenParentTip = null,
                 livePartialText = ""
             )
         }
@@ -674,6 +787,7 @@ class ReadingViewModel(
             rec.words.filter { it.status != WordStatus.CORRECT }.map { rec.sentenceId to it }
         }
         val expectedJoined = wrongItems.joinToString(" ") { it.second.expectedWord }
+        val lastPartial = _uiState.value.livePartialText
 
         _uiState.update {
             it.copy(
@@ -684,14 +798,16 @@ class ReadingViewModel(
             )
         }
         viewModelScope.launch {
-            val capture = readingCoordinator.stopAndTranscribe()
+            val rawCapture = readingCoordinator.stopAndTranscribe()
+            val capture = applyDevicePartialFallbackIfNeeded(rawCapture, lastPartial)
             if (!hasHeardAnySpeech(capture)) {
-                deleteUnloggedWavIfAny(capture.wavFileName)
+                handleEmptySpeechOrLogDiagnostic(story.id, "retry_wrong_words", expectedJoined, capture)
                 _uiState.update {
                     it.copy(
                         isTranscribing = false,
                         livePartialText = "",
-                        retryMessage = EMPTY_SPEECH_RETRY_MESSAGE
+                        retryMessage = EMPTY_SPEECH_RETRY_MESSAGE,
+                        listenParentTip = parentTipForEmptyCapture(capture)
                     )
                 }
                 return@launch
@@ -756,7 +872,8 @@ class ReadingViewModel(
                 isMicReady = false,
                 micRmsLevel = 0f,
                 livePartialText = "",
-                listenError = null
+                listenError = null,
+                listenParentTip = null
             )
         }
         readingCoordinator.startCapture(
@@ -770,6 +887,7 @@ class ReadingViewModel(
 
     fun finishFullReReading() {
         val story = _uiState.value.story ?: return
+        val lastPartial = _uiState.value.livePartialText
         _uiState.update {
             it.copy(
                 isListening = false,
@@ -780,14 +898,16 @@ class ReadingViewModel(
         }
 
         viewModelScope.launch {
-            val capture = readingCoordinator.stopAndTranscribe()
+            val rawCapture = readingCoordinator.stopAndTranscribe()
+            val capture = applyDevicePartialFallbackIfNeeded(rawCapture, lastPartial)
             if (!hasHeardAnySpeech(capture)) {
-                deleteUnloggedWavIfAny(capture.wavFileName)
+                handleEmptySpeechOrLogDiagnostic(story.id, "full_reread", story.fullText, capture)
                 _uiState.update {
                     it.copy(
                         isTranscribing = false,
                         livePartialText = "",
-                        listenError = EMPTY_SPEECH_RETRY_MESSAGE
+                        listenError = EMPTY_SPEECH_RETRY_MESSAGE,
+                        listenParentTip = parentTipForEmptyCapture(capture)
                     )
                 }
                 return@launch
@@ -921,8 +1041,16 @@ class ReadingViewModel(
                             )
                         }
                     }
-                    .onFailure {
-                        // Silent fallback when AI fails
+                    .onFailure { err ->
+                        val lastAttemptId = _uiState.value.sentenceAttempts.lastOrNull()?.attemptId ?: 0L
+                        if (lastAttemptId > 0L) {
+                            runCatching {
+                                repository.appendAttemptEngineNote(
+                                    lastAttemptId,
+                                    formatGeminiFailureForEngineNote("coach", err)
+                                )
+                            }
+                        }
                         _uiState.update { it.copy(coachFeedback = null, isLoadingCoach = false) }
                     }
             }
@@ -938,6 +1066,109 @@ class ReadingViewModel(
     companion object {
         const val GEMINI_SLOW_SPEED = 0.75f
         const val EMPTY_SPEECH_RETRY_MESSAGE = "لم أسمعك جيدًا، أعِد المحاولة"
+        const val DEVICE_HESITANT_PARENT_TIP_AR =
+            "نصيحة لوليّ الأمر: إضافة مفتاح Gemini في الإعدادات تساعد مع القراءة المتردّدة."
+
+        internal suspend fun runSentenceNarrationSequence(
+            sentenceTexts: List<String>,
+            aiReady: Boolean,
+            bundledAssetForIndex: (Int) -> String?,
+            fetchGeminiWav: suspend (Int, String) -> Result<File>,
+            onSentenceStarting: (Int) -> Unit,
+            playBundledAsset: suspend (String) -> Boolean,
+            playWavFile: suspend (File) -> Boolean,
+            speakAndroidTts: suspend (String) -> Unit
+        ) = coroutineScope {
+            fun fetchSentenceAsync(index: Int): Deferred<Result<File>> = async {
+                try {
+                    fetchGeminiWav(index, sentenceTexts[index])
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                }
+            }
+
+            var prefetchedIdx: Int? = null
+            var prefetchedDeferred: Deferred<Result<File>>? = null
+
+            fun maybePrefetch(nextIdx: Int) {
+                if (!aiReady || nextIdx >= sentenceTexts.size) return
+                if (bundledAssetForIndex(nextIdx) != null) return
+                if (prefetchedIdx == nextIdx && prefetchedDeferred != null) return
+                prefetchedDeferred?.cancel()
+                prefetchedIdx = nextIdx
+                prefetchedDeferred = fetchSentenceAsync(nextIdx)
+            }
+
+            try {
+                maybePrefetch(0)
+
+                for (idx in sentenceTexts.indices) {
+                    ensureActive()
+                    onSentenceStarting(idx)
+
+                    val bundledAsset = bundledAssetForIndex(idx)
+                    if (bundledAsset != null) {
+                        maybePrefetch(idx + 1)
+                        val playedBundled = try {
+                            playBundledAsset(bundledAsset)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        ensureActive()
+                        if (playedBundled) {
+                            continue
+                        }
+                    }
+
+                    if (aiReady) {
+                        val currentDeferred = if (prefetchedIdx == idx && prefetchedDeferred != null) {
+                            prefetchedDeferred!!
+                        } else {
+                            prefetchedDeferred?.cancel()
+                            fetchSentenceAsync(idx)
+                        }
+                        prefetchedIdx = null
+                        prefetchedDeferred = null
+
+                        val ttsRes = currentDeferred.await()
+                        ensureActive()
+
+                        // Always prefetch i+1 in the background even when sentence i fails or times out
+                        maybePrefetch(idx + 1)
+
+                        val wavFile = ttsRes.getOrNull()
+                        if (wavFile != null) {
+                            val playedGemini = try {
+                                playWavFile(wavFile)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            ensureActive()
+                            if (playedGemini) {
+                                continue
+                            }
+                        }
+                    }
+
+                    try {
+                        speakAndroidTts(sentenceTexts[idx])
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Never stop sentence-by-sentence narration on a single sentence failure
+                    }
+                    ensureActive()
+                }
+            } finally {
+                prefetchedDeferred?.cancel()
+            }
+        }
     }
 
     class Factory(

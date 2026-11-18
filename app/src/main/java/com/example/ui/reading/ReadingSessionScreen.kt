@@ -223,6 +223,7 @@ fun ReadingSessionScreen(
                             onStartListening = { viewModel.startSentenceRecording() },
                             onFinishListening = { viewModel.finishSentenceRecording() },
                             onOverrideWord = { sId, pos -> viewModel.overrideWordAsCorrect(sId, pos) },
+                            onRetryAiFeedback = { sId -> viewModel.retrySentenceAiFeedback(sId) },
                             onNextSentenceOrCorrect = { viewModel.advanceFromCurrentReadSentence() },
                             onGoToCorrect = { viewModel.selectStep(ReadingStep.CORRECT) }
                         )
@@ -232,6 +233,7 @@ fun ReadingSessionScreen(
                             onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                             onHearWord = { viewModel.speakWord(it) },
                             onOverrideWord = { sId, pos -> viewModel.overrideWordAsCorrect(sId, pos) },
+                            onRetryAiFeedback = { sId -> viewModel.retrySentenceAiFeedback(sId) },
                             onStartRetryWrong = { viewModel.startRetryWrongWords() },
                             onFinishRetryWrong = { viewModel.finishRetryWrongWords() },
                             onNext = { viewModel.selectStep(ReadingStep.RE_READ) }
@@ -405,7 +407,7 @@ private fun MicCaptureControls(
                         strokeWidth = 2.dp
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("جاري تحليل القراءة...")
+                    Text("جارٍ التحليل…")
                 }
                 preparing -> {
                     CircularProgressIndicator(
@@ -435,10 +437,13 @@ private fun MicCaptureControls(
 private fun SentenceAiFeedbackCard(
     record: SentenceAttemptRecord,
     onOverrideWord: (String, Int) -> Unit,
-    onHearWord: (String) -> Unit
+    onHearWord: (String) -> Unit,
+    onRetryFeedback: (String) -> Unit
 ) {
     val feedback = record.aiFeedback
-    if (!record.isLoadingAiFeedback && (feedback == null || feedback.noteAr.isBlank())) {
+    val hasContent = feedback != null && feedback.noteAr.isNotBlank()
+    val errorAr = record.aiFeedbackError?.takeIf { it.isNotBlank() }
+    if (!record.isLoadingAiFeedback && !hasContent && errorAr == null) {
         return
     }
 
@@ -500,7 +505,7 @@ private fun SentenceAiFeedbackCard(
                         color = MutedNavy
                     )
                 }
-            } else if (feedback != null) {
+            } else if (hasContent && feedback != null) {
                 Text(
                     text = feedback.noteAr,
                     style = MaterialTheme.typography.bodyLarge,
@@ -549,6 +554,26 @@ private fun SentenceAiFeedbackCard(
                                 }
                             }
                         }
+                    }
+                }
+            } else if (errorAr != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = errorAr,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = DeepNavy,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = { onRetryFeedback(record.sentenceId) },
+                        modifier = Modifier.testTag("retry_ai_feedback_${record.sentenceId}")
+                    ) {
+                        Text("أعِد المحاولة")
                     }
                 }
             }
@@ -683,6 +708,7 @@ private fun ReadStepContent(
     onStartListening: () -> Unit,
     onFinishListening: () -> Unit,
     onOverrideWord: (String, Int) -> Unit,
+    onRetryAiFeedback: (String) -> Unit,
     onNextSentenceOrCorrect: () -> Unit,
     onGoToCorrect: () -> Unit
 ) {
@@ -796,12 +822,24 @@ private fun ReadStepContent(
                 .fillMaxWidth()
                 .testTag("read_listen_error_banner")
         ) {
-            Text(
-                text = state.listenError,
-                style = MaterialTheme.typography.titleMedium,
-                color = DeepNavy,
-                modifier = Modifier.padding(14.dp)
-            )
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = state.listenError,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = DeepNavy
+                )
+                if (!state.listenParentTip.isNullOrBlank()) {
+                    Text(
+                        text = state.listenParentTip,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedNavy,
+                        maxLines = 2
+                    )
+                }
+            }
         }
     }
 
@@ -871,7 +909,8 @@ private fun ReadStepContent(
         SentenceAiFeedbackCard(
             record = currentAttempt,
             onOverrideWord = onOverrideWord,
-            onHearWord = onTapWord
+            onHearWord = onTapWord,
+            onRetryFeedback = onRetryAiFeedback
         )
 
         val isLastSentence = state.readSentenceIdx + 1 >= story.sentences.size
@@ -963,6 +1002,7 @@ private fun CorrectStepContent(
     onRequestMic: () -> Unit,
     onHearWord: (String) -> Unit,
     onOverrideWord: (String, Int) -> Unit,
+    onRetryAiFeedback: (String) -> Unit,
     onStartRetryWrong: () -> Unit,
     onFinishRetryWrong: () -> Unit,
     onNext: () -> Unit
@@ -1022,7 +1062,8 @@ private fun CorrectStepContent(
         SentenceAiFeedbackCard(
             record = rec,
             onOverrideWord = onOverrideWord,
-            onHearWord = onHearWord
+            onHearWord = onHearWord,
+            onRetryFeedback = onRetryAiFeedback
         )
     }
 
@@ -1081,12 +1122,24 @@ private fun CorrectStepContent(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = state.retryMessage,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = DeepNavy,
-                    modifier = Modifier.padding(12.dp)
-                )
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = state.retryMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = DeepNavy
+                    )
+                    if (!state.listenParentTip.isNullOrBlank()) {
+                        Text(
+                            text = state.listenParentTip,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedNavy,
+                            maxLines = 2
+                        )
+                    }
+                }
             }
         }
 
@@ -1246,12 +1299,24 @@ private fun ReReadStepContent(
             border = BorderStroke(1.dp, CalmAmber.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                text = state.listenError,
-                style = MaterialTheme.typography.titleMedium,
-                color = DeepNavy,
-                modifier = Modifier.padding(14.dp)
-            )
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = state.listenError,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = DeepNavy
+                )
+                if (!state.listenParentTip.isNullOrBlank()) {
+                    Text(
+                        text = state.listenParentTip,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedNavy,
+                        maxLines = 2
+                    )
+                }
+            }
         }
     }
 

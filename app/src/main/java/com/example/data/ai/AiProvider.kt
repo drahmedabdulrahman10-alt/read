@@ -2,7 +2,30 @@ package com.example.data.ai
 
 import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.WordResult
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import java.io.File
+import java.io.IOException
+
+data class GeminiDiagnosticError(
+    val operation: String,
+    val modelId: String,
+    val code: String,
+    val latencyMs: Long,
+    val messageAr: String,
+    val timestampMs: Long = System.currentTimeMillis()
+) {
+    fun toEngineNoteEntry(): String =
+        "Gemini[$operation/${GeminiRequestBuilder.cleanModelId(modelId)}]: $code (${latencyMs}ms)"
+
+    fun toDisplaySummary(): String =
+        "$operation (${GeminiRequestBuilder.cleanModelId(modelId)}): $code · ${latencyMs}ms — $messageAr"
+}
+
+class GeminiCallException(
+    val diagnostic: GeminiDiagnosticError,
+    cause: Throwable? = null
+) : IOException(diagnostic.messageAr, cause)
 
 data class PaperMistakeSuggestion(
     val expectedWord: String,
@@ -27,6 +50,9 @@ data class SentenceAiFeedback(
 )
 
 interface AiProvider {
+    val lastError: StateFlow<GeminiDiagnosticError?>
+        get() = MutableStateFlow(null)
+
     suspend fun transcribeAudio(wavFile: File, modelId: String): Result<String>
     suspend fun generateCoachFeedback(mistakesSummary: String, modelId: String): Result<String>
     suspend fun generateSentenceReadingFeedback(

@@ -26,7 +26,7 @@ class ReadingCoordinator(
     private val context: Context,
     private val wavRecorder: WavRecorder,
     private val deviceListener: DeviceListener,
-    private val geminiListener: GeminiListener
+    private val geminiListener: SpeechListener
 ) {
     private var activeLiveSession: LiveSpeechSession? = null
     private var activeWavFile: File? = null
@@ -34,6 +34,7 @@ class ReadingCoordinator(
     private var activeNote: String? = null
     private var startTimeMs: Long = 0L
     private var usingWavCapture: Boolean = false
+    private var lastLivePartial: String = ""
 
     fun startCapture(
         settings: AppSettings,
@@ -44,6 +45,14 @@ class ReadingCoordinator(
     ) {
         cancelCapture()
         startTimeMs = System.currentTimeMillis()
+        lastLivePartial = ""
+        val partialCallback: (String) -> Unit = { partial ->
+            val trimmed = partial.trim()
+            if (trimmed.isNotEmpty()) {
+                lastLivePartial = trimmed
+            }
+            onLivePartial(partial)
+        }
         val aiReady = settings.aiEnabled && settings.hasApiKey
         val requestedMode = settings.engineMode
         val isApi33Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
@@ -56,7 +65,7 @@ class ReadingCoordinator(
             } else null
             activeLiveSession = deviceListener.startLiveContinuousSession(
                 scope = scope,
-                onPartialSegment = onLivePartial,
+                onPartialSegment = partialCallback,
                 onReady = onMicReady,
                 onRmsLevel = onRmsLevel
             )
@@ -70,7 +79,7 @@ class ReadingCoordinator(
                 activeNote = null
                 activeLiveSession = deviceListener.startLiveContinuousSession(
                     scope = scope,
-                    onPartialSegment = onLivePartial,
+                    onPartialSegment = partialCallback,
                     onReady = onMicReady,
                     onRmsLevel = onRmsLevel
                 )
@@ -105,120 +114,197 @@ class ReadingCoordinator(
 
     suspend fun stopAndTranscribe(): ReadingCaptureResult {
         val durationMs = (System.currentTimeMillis() - startTimeMs).coerceAtLeast(1000L)
+        val capturedPartial = lastLivePartial.trim()
+        lastLivePartial = ""
 
         if (usingWavCapture) {
             val wavFile = wavRecorder.stopRecording()
             activeWavFile = null
-            val wavName = wavFile?.name
-
-            return when (activeMode) {
-                SpeechEngineMode.DEVICE -> {
-                    val dev = deviceListener.transcribe(wavFile)
-                    val note = listOfNotNull(activeNote, dev.errorMessage).joinToString(" | ").ifBlank { null }
-                    ReadingCaptureResult(
-                        effectiveMode = SpeechEngineMode.DEVICE,
-                        primaryTranscript = dev.primary,
-                        alternatives = dev.alternatives,
-                        deviceTranscript = dev.primary.ifBlank { null },
-                        geminiTranscript = null,
-                        wavFileName = wavName,
-                        durationMs = durationMs,
-                        engineNote = note,
-                        errorMessage = if (dev.primary.isBlank()) dev.errorMessage else null
-                    )
-                }
-                SpeechEngineMode.GEMINI -> {
-                    val gem = geminiListener.transcribe(wavFile)
-                    if (gem.primary.isBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        val fallbackDev = deviceListener.transcribe(wavFile)
-                        if (fallbackDev.primary.isNotBlank()) {
-                            val note = listOfNotNull(
-                                activeNote,
-                                gem.errorMessage?.let { "Gemini: $it" },
-                                "تم التحويل تلقائيًا لمحرّك الجهاز"
-                            ).joinToString(" | ").ifBlank { null }
-                            return ReadingCaptureResult(
-                                effectiveMode = SpeechEngineMode.BOTH,
-                                primaryTranscript = fallbackDev.primary,
-                                alternatives = fallbackDev.alternatives,
-                                deviceTranscript = fallbackDev.primary,
-                                geminiTranscript = null,
-                                wavFileName = wavName,
-                                durationMs = durationMs,
-                                engineNote = note,
-                                errorMessage = null
-                            )
-                        }
-                    }
-                    val note = listOfNotNull(activeNote, gem.errorMessage).joinToString(" | ").ifBlank { null }
-                    ReadingCaptureResult(
-                        effectiveMode = SpeechEngineMode.GEMINI,
-                        primaryTranscript = gem.primary,
-                        alternatives = gem.alternatives,
-                        deviceTranscript = null,
-                        geminiTranscript = gem.primary.ifBlank { null },
-                        wavFileName = wavName,
-                        durationMs = durationMs,
-                        engineNote = note,
-                        errorMessage = if (gem.primary.isBlank()) gem.errorMessage else null
-                    )
-                }
-                SpeechEngineMode.BOTH -> coroutineScope {
-                    val gemDeferred = async { geminiListener.transcribe(wavFile) }
-                    val devDeferred = async { deviceListener.transcribe(wavFile) }
-                    val gem = gemDeferred.await()
-                    val dev = devDeferred.await()
-                    val useGemini = gem.primary.isNotBlank()
-                    val primary = if (useGemini) gem.primary else dev.primary
-                    val alts = if (useGemini) {
-                        (gem.alternatives + dev.alternatives).distinct()
-                    } else {
-                        dev.alternatives
-                    }
-                    val noteParts = mutableListOf<String>()
-                    activeNote?.let { noteParts.add(it) }
-                    if (dev.primary.isBlank()) {
-                        noteParts.add("محرّك الجهاز لم يُرجع نصًا من الملف المسجَّل")
-                    }
-                    if (!dev.errorMessage.isNullOrBlank()) noteParts.add("الجهاز: ${dev.errorMessage}")
-                    if (!gem.errorMessage.isNullOrBlank()) noteParts.add("Gemini: ${gem.errorMessage}")
-                    val err = if (primary.isBlank()) {
-                        dev.errorMessage ?: "لم أسمعك جيدًا، أعِد المحاولة"
-                    } else null
-
-                    ReadingCaptureResult(
-                        effectiveMode = SpeechEngineMode.BOTH,
-                        primaryTranscript = primary,
-                        alternatives = alts,
-                        deviceTranscript = dev.primary.ifBlank { null },
-                        geminiTranscript = gem.primary.ifBlank { null },
-                        wavFileName = wavName,
-                        durationMs = durationMs,
-                        engineNote = noteParts.joinToString(" | ").ifBlank { null },
-                        errorMessage = err
-                    )
-                }
-            }
+            return transcribeRecordedWav(
+                mode = activeMode,
+                wavFile = wavFile,
+                durationMs = durationMs,
+                initialNote = activeNote,
+                fallbackPartial = capturedPartial
+            )
         } else {
             val live = activeLiveSession
             activeLiveSession = null
             val dev = live?.stopAndCollect() ?: EngineTranscript("")
-            val note = listOfNotNull(activeNote, dev.errorMessage).joinToString(" | ").ifBlank { null }
-            return ReadingCaptureResult(
-                effectiveMode = SpeechEngineMode.DEVICE,
-                primaryTranscript = dev.primary,
-                alternatives = dev.alternatives,
-                deviceTranscript = dev.primary.ifBlank { null },
-                geminiTranscript = null,
-                wavFileName = null,
+            return buildDeviceCaptureResult(
+                dev = dev,
+                fallbackPartial = capturedPartial,
+                wavName = null,
                 durationMs = durationMs,
-                engineNote = note,
-                errorMessage = if (dev.primary.isBlank()) dev.errorMessage else null
+                initialNote = activeNote
             )
         }
     }
 
+    internal suspend fun transcribeRecordedWav(
+        mode: SpeechEngineMode,
+        wavFile: File?,
+        durationMs: Long,
+        initialNote: String? = null,
+        fallbackPartial: String = ""
+    ): ReadingCaptureResult {
+        val wavExists = wavFile != null && wavFile.exists() && wavFile.length() > 44L
+        val wavName = wavFile?.name
+
+        return when (mode) {
+            SpeechEngineMode.DEVICE -> {
+                val dev = safeTranscribe(deviceListener, wavFile)
+                buildDeviceCaptureResult(
+                    dev = dev,
+                    fallbackPartial = fallbackPartial,
+                    wavName = wavName,
+                    durationMs = durationMs,
+                    initialNote = initialNote
+                )
+            }
+            SpeechEngineMode.GEMINI -> {
+                val gem = if (wavExists || (wavFile != null && wavFile.exists())) {
+                    safeTranscribe(geminiListener, wavFile)
+                } else {
+                    EngineTranscript(primary = "", errorMessage = "ملف WAV غير متوفر لإرساله إلى Gemini.")
+                }
+                if (gem.primary.isBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && wavFile != null && wavFile.exists()) {
+                    val fallbackDev = safeTranscribe(deviceListener, wavFile)
+                    if (fallbackDev.primary.isNotBlank()) {
+                        val note = listOfNotNull(
+                            initialNote,
+                            gem.errorMessage?.let { "Gemini: $it" },
+                            "تم التحويل تلقائيًا لمحرّك الجهاز"
+                        ).joinToString(" | ").ifBlank { null }
+                        return ReadingCaptureResult(
+                            effectiveMode = SpeechEngineMode.BOTH,
+                            primaryTranscript = fallbackDev.primary,
+                            alternatives = fallbackDev.alternatives,
+                            deviceTranscript = fallbackDev.primary,
+                            geminiTranscript = null,
+                            wavFileName = wavName,
+                            durationMs = durationMs,
+                            engineNote = note,
+                            errorMessage = null
+                        )
+                    }
+                }
+                val note = listOfNotNull(
+                    initialNote,
+                    gem.errorMessage?.let { "Gemini: $it" }
+                ).joinToString(" | ").ifBlank { null }
+                ReadingCaptureResult(
+                    effectiveMode = SpeechEngineMode.GEMINI,
+                    primaryTranscript = gem.primary,
+                    alternatives = gem.alternatives,
+                    deviceTranscript = null,
+                    geminiTranscript = gem.primary.ifBlank { null },
+                    wavFileName = wavName,
+                    durationMs = durationMs,
+                    engineNote = note,
+                    errorMessage = if (gem.primary.isBlank()) gem.errorMessage else null
+                )
+            }
+            SpeechEngineMode.BOTH -> coroutineScope {
+                val hasWav = wavFile != null && wavFile.exists()
+                val gemDeferred = async {
+                    if (hasWav) {
+                        safeTranscribe(geminiListener, wavFile)
+                    } else {
+                        EngineTranscript(primary = "", errorMessage = "ملف WAV غير متوفر لإرساله إلى Gemini.")
+                    }
+                }
+                val devDeferred = async {
+                    if (hasWav) {
+                        safeTranscribe(deviceListener, wavFile)
+                    } else {
+                        EngineTranscript(primary = "")
+                    }
+                }
+                val dev = devDeferred.await()
+                // Always wait for Gemini's verbatim transcript when WAV exists (especially when device is empty on hesitant reading)
+                val gem = gemDeferred.await()
+
+                val useGemini = gem.primary.isNotBlank()
+                val primary = if (useGemini) gem.primary else dev.primary
+                val alts = if (useGemini) {
+                    (gem.alternatives + dev.alternatives).filter { it.isNotBlank() }.distinct()
+                } else {
+                    dev.alternatives.filter { it.isNotBlank() }
+                }
+                val noteParts = mutableListOf<String>()
+                initialNote?.let { noteParts.add(it) }
+                if (dev.primary.isBlank()) {
+                    noteParts.add("محرّك الجهاز لم يُرجع نصًا من الملف المسجَّل")
+                }
+                if (!dev.errorMessage.isNullOrBlank()) noteParts.add("الجهاز: ${dev.errorMessage}")
+                if (!gem.errorMessage.isNullOrBlank()) noteParts.add("Gemini: ${gem.errorMessage}")
+                val err = if (primary.isBlank()) {
+                    gem.errorMessage ?: dev.errorMessage ?: "لم أسمعك جيدًا، أعِد المحاولة"
+                } else null
+
+                ReadingCaptureResult(
+                    effectiveMode = SpeechEngineMode.BOTH,
+                    primaryTranscript = primary,
+                    alternatives = alts,
+                    deviceTranscript = dev.primary.ifBlank { null },
+                    geminiTranscript = gem.primary.ifBlank { null },
+                    wavFileName = wavName,
+                    durationMs = durationMs,
+                    engineNote = noteParts.joinToString(" | ").ifBlank { null },
+                    errorMessage = err
+                )
+            }
+        }
+    }
+
+    internal fun buildDeviceCaptureResult(
+        dev: EngineTranscript,
+        fallbackPartial: String,
+        wavName: String?,
+        durationMs: Long,
+        initialNote: String? = null
+    ): ReadingCaptureResult {
+        val devPrimary = dev.primary.trim()
+        val partialClean = fallbackPartial.trim()
+        val usedPartialFallback = devPrimary.isEmpty() && partialClean.isNotEmpty()
+        val effectivePrimary = if (devPrimary.isNotEmpty()) devPrimary else partialClean
+        val effectiveAlts = when {
+            dev.alternatives.isNotEmpty() -> dev.alternatives
+            effectivePrimary.isNotEmpty() -> listOf(effectivePrimary)
+            else -> emptyList()
+        }
+        val note = listOfNotNull(
+            initialNote,
+            if (usedPartialFallback) "تم الاعتماد على آخر نتيجة جزئية مسموعة" else null,
+            dev.errorMessage
+        ).joinToString(" | ").ifBlank { null }
+
+        return ReadingCaptureResult(
+            effectiveMode = SpeechEngineMode.DEVICE,
+            primaryTranscript = effectivePrimary,
+            alternatives = effectiveAlts,
+            deviceTranscript = effectivePrimary.ifBlank { null },
+            geminiTranscript = null,
+            wavFileName = wavName,
+            durationMs = durationMs,
+            engineNote = note,
+            errorMessage = if (effectivePrimary.isBlank()) dev.errorMessage else null
+        )
+    }
+
+    private suspend fun safeTranscribe(listener: SpeechListener, wavFile: File?): EngineTranscript {
+        return try {
+            listener.transcribe(wavFile)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            EngineTranscript(primary = "", errorMessage = t.message ?: t.javaClass.simpleName)
+        }
+    }
+
     fun cancelCapture() {
+        lastLivePartial = ""
         wavRecorder.cancelRecording()
         activeWavFile = null
         activeLiveSession?.cancel()

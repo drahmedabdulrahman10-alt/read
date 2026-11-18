@@ -297,7 +297,7 @@ fun TtsArabicNoticeCard(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "لا يتوفر صوت عربي جاهز في محرّك النطق على هذا الهاتف حاليًا. يمكنك اختيار محرّك Google أو تثبيت حزمة العربية من إعدادات النطق.",
+                text = "حزمة الصوت العربي غير مثبّتة في محرّك النطق على هذا الهاتف. اضغط لتنزيل الصوت العربي من خدمات نطق Google.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = DeepNavy
             )
@@ -305,26 +305,27 @@ fun TtsArabicNoticeCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedButton(
+                Button(
                     onClick = {
                         onDismiss()
-                        runCatching {
-                            context.startActivity(
-                                Intent("com.android.settings.TTS_SETTINGS")
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        }.onFailure {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_SETTINGS)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
-                        }
+                        val targetedInstall = Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)
+                            .setPackage("com.google.android.tts")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        val genericInstall = Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        val ttsSettings = Intent("com.android.settings.TTS_SETTINGS")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        val generalSettings = Intent(Settings.ACTION_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+                        runCatching { context.startActivity(targetedInstall) }
+                            .recoverCatching { context.startActivity(genericInstall) }
+                            .recoverCatching { context.startActivity(ttsSettings) }
+                            .recoverCatching { context.startActivity(generalSettings) }
                     },
                     modifier = Modifier.testTag("open_tts_settings_button")
                 ) {
-                    Text("إعدادات النطق")
+                    Text("تنزيل الصوت العربي")
                 }
                 TextButton(onClick = onDismiss) {
                     Text("إخفاء", color = MutedNavy)

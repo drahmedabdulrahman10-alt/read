@@ -15,6 +15,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -22,6 +25,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -65,7 +69,54 @@ object GeminiRequestBuilder {
             .get()
             .build()
 
-    fun buildInlineMediaBody(prompt: String, mimeType: String, base64Data: String): JSONObject =
+    fun lowestThinkingConfigForModel(modelId: String?): JSONObject? {
+        if (modelId.isNullOrBlank()) return null
+        val clean = cleanModelId(modelId).lowercase()
+        if (clean.isBlank() ||
+            clean.contains("tts") ||
+            clean.contains("image") ||
+            clean.contains("imagen") ||
+            clean.contains("banana")
+        ) {
+            return null
+        }
+        return when {
+            // Gemini 4 family (e.g. gemini-4-hydrogen, gemini-4-carbon, gemini-4-argon):
+            // API docs: supports "low", "medium", "high", "xhigh"; rejects "minimal" and thinkingBudget.
+            clean.startsWith("gemini-4-") || clean == "gemini-4" -> {
+                JSONObject().put("thinkingLevel", "low")
+            }
+            // Gemini 3 Flash / Flash-Lite variants documented to support "minimal"
+            clean == "gemini-3-flash-preview" ||
+                clean.startsWith("gemini-3-flash") ||
+                clean.startsWith("gemini-3.1-flash-lite") ||
+                clean.startsWith("gemini-3.5-flash-lite") ||
+                clean.startsWith("gemini-3.6-flash") -> {
+                JSONObject().put("thinkingLevel", "minimal")
+            }
+            // Gemini 3 Pro variants: lowest supported thinkingLevel is "low"
+            clean.startsWith("gemini-3-pro") || clean.startsWith("gemini-3.1-pro") -> {
+                JSONObject().put("thinkingLevel", "low")
+            }
+            // Gemini 2.5 Flash / Flash-Lite: thinkingBudget = 0 turns off thinking
+            clean.startsWith("gemini-2.5-flash") -> {
+                JSONObject().put("thinkingBudget", 0)
+            }
+            // Gemini 2.5 Pro: minimum allowed thinkingBudget is 128
+            clean.startsWith("gemini-2.5-pro") -> {
+                JSONObject().put("thinkingBudget", 128)
+            }
+            // Unknown / non-thinking models: omit rather than risk breaking the request
+            else -> null
+        }
+    }
+
+    fun buildInlineMediaBody(
+        prompt: String,
+        mimeType: String,
+        base64Data: String,
+        modelId: String? = null
+    ): JSONObject =
         JSONObject().apply {
             put(
                 "contents",
@@ -85,9 +136,16 @@ object GeminiRequestBuilder {
                     )
                 )
             )
+            lowestThinkingConfigForModel(modelId)?.let { thinkingCfg ->
+                put("generationConfig", JSONObject().put("thinkingConfig", thinkingCfg))
+            }
         }
 
-    fun buildTextBody(prompt: String, responseMimeType: String? = null): JSONObject =
+    fun buildTextBody(
+        prompt: String,
+        responseMimeType: String? = null,
+        modelId: String? = null
+    ): JSONObject =
         JSONObject().apply {
             put(
                 "contents",
@@ -98,11 +156,16 @@ object GeminiRequestBuilder {
                     )
                 )
             )
-            if (!responseMimeType.isNullOrBlank()) {
-                put(
-                    "generationConfig",
-                    JSONObject().put("responseMimeType", responseMimeType)
-                )
+            val thinkingCfg = lowestThinkingConfigForModel(modelId)
+            if (!responseMimeType.isNullOrBlank() || thinkingCfg != null) {
+                val genConfig = JSONObject()
+                if (!responseMimeType.isNullOrBlank()) {
+                    genConfig.put("responseMimeType", responseMimeType)
+                }
+                if (thinkingCfg != null) {
+                    genConfig.put("thinkingConfig", thinkingCfg)
+                }
+                put("generationConfig", genConfig)
             }
         }
 
@@ -240,12 +303,49 @@ class GeminiProvider(
     private val settingsDataStore: SettingsDataStore
 ) : AiProvider {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS)
+    private val _lastError = MutableStateFlow<GeminiDiagnosticError?>(null)
+    override val lastError: StateFlow<GeminiDiagnosticError?> = _lastError.asStateFlow()
+
+    private val baseClient = OkHttpClient.Builder()
+        .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(TIMEOUT_TRANSCRIPTION_MS, TimeUnit.MILLISECONDS)
+        .writeTimeout(TIMEOUT_TRANSCRIPTION_MS, TimeUnit.MILLISECONDS)
+        .callTimeout(TIMEOUT_TRANSCRIPTION_MS, TimeUnit.MILLISECONDS)
         .build()
+
+    private fun clientForTimeout(timeoutMs: Long): OkHttpClient {
+        val connectMs = minOf(CONNECT_TIMEOUT_MS, timeoutMs)
+        return baseClient.newBuilder()
+            .connectTimeout(connectMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    private fun recordFailure(
+        operation: String,
+        modelId: String,
+        code: String,
+        latencyMs: Long,
+        messageAr: String,
+        cause: Throwable? = null
+    ): GeminiCallException {
+        val diag = GeminiDiagnosticError(
+            operation = operation,
+            modelId = GeminiRequestBuilder.cleanModelId(modelId),
+            code = code,
+            latencyMs = latencyMs.coerceAtLeast(1L),
+            messageAr = messageAr
+        )
+        _lastError.value = diag
+        return GeminiCallException(diag, cause)
+    }
+
+    private data class TimedJsonResponse(
+        val json: JSONObject,
+        val latencyMs: Long
+    )
 
     private suspend fun requireKeyAndEnabled(): Result<String> {
         val settings = settingsDataStore.settingsFlow.first()
@@ -276,10 +376,21 @@ class GeminiProvider(
 
             val base64Wav = Base64.encodeToString(wavFile.readBytes(), Base64.NO_WRAP)
             val prompt = "Transcribe exactly what the speaker said in Arabic, word for word, including mistakes, repetitions and wrong words. Do not correct anything. Do not add words. Output only the transcript."
-            val body = GeminiRequestBuilder.buildInlineMediaBody(prompt, "audio/wav", base64Wav)
+            val body = GeminiRequestBuilder.buildInlineMediaBody(
+                prompt = prompt,
+                mimeType = "audio/wav",
+                base64Data = base64Wav,
+                modelId = modelId
+            )
 
-            postGenerateContent(modelId, apiKey, body, callTimeoutMs = 12_000L).map { json ->
-                extractText(json).trim()
+            postGenerateContent(
+                modelId = modelId,
+                apiKey = apiKey,
+                body = body,
+                callTimeoutMs = TIMEOUT_TRANSCRIPTION_MS,
+                operation = "transcribe"
+            ).mapCatching { timed ->
+                ensureValidTextResponse(timed, operation = "transcribe", modelId = modelId, allowEmptySpeech = true)
             }
         }
 
@@ -297,10 +408,16 @@ class GeminiProvider(
 $mistakesSummary
         """.trimIndent()
 
-        val body = GeminiRequestBuilder.buildTextBody(prompt)
+        val body = GeminiRequestBuilder.buildTextBody(prompt, modelId = modelId)
 
-        postGenerateContent(modelId, apiKey, body, callTimeoutMs = 10_000L).map { json ->
-            extractText(json).trim()
+        postGenerateContent(
+            modelId = modelId,
+            apiKey = apiKey,
+            body = body,
+            callTimeoutMs = TIMEOUT_TEACHER_NOTE_MS,
+            operation = "coach"
+        ).mapCatching { timed ->
+            ensureValidTextResponse(timed, operation = "coach", modelId = modelId)
         }
     }
 
@@ -340,10 +457,49 @@ $perWordLines
 - في "likelyCorrectPositions": ضع أرقام المواضع (position) من الكلمات غير الصحيحة فقط إذا رجّحت من النص المسموع أن المتعلّم قرأها صحيحة لكن محرّك الاستماع أساء كتابتها؛ وإلا اتركها مصفوفة فارغة [].
         """.trimIndent()
 
-        val body = GeminiRequestBuilder.buildTextBody(prompt, responseMimeType = "application/json")
-        postGenerateContent(modelId, apiKey, body, callTimeoutMs = 10_000L).map { json ->
-            val raw = extractText(json)
-            GeminiRequestBuilder.parseSentenceAiFeedback(raw, nonCorrectPositions)
+        val body = GeminiRequestBuilder.buildTextBody(
+            prompt = prompt,
+            responseMimeType = "application/json",
+            modelId = modelId
+        )
+        postGenerateContent(
+            modelId = modelId,
+            apiKey = apiKey,
+            body = body,
+            callTimeoutMs = TIMEOUT_TEACHER_NOTE_MS,
+            operation = "teacher_note"
+        ).mapCatching { timed ->
+            val raw = ensureValidTextResponse(timed, operation = "teacher_note", modelId = modelId)
+            val unwrapped = raw.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            if (unwrapped.startsWith("{")) {
+                try {
+                    JSONObject(unwrapped)
+                } catch (je: JSONException) {
+                    throw recordFailure(
+                        operation = "teacher_note",
+                        modelId = modelId,
+                        code = "parse_error (malformed_json)",
+                        latencyMs = timed.latencyMs,
+                        messageAr = "تعذّر قراءة ملاحظة المعلّم الذكي.",
+                        cause = je
+                    )
+                }
+            }
+            val parsed = GeminiRequestBuilder.parseSentenceAiFeedback(raw, nonCorrectPositions)
+            if (parsed.noteAr.isBlank()) {
+                throw recordFailure(
+                    operation = "teacher_note",
+                    modelId = modelId,
+                    code = "parse_error (empty_note)",
+                    latencyMs = timed.latencyMs,
+                    messageAr = "لم يُرجع المعلّم الذكي ملاحظة واضحة."
+                )
+            }
+            parsed
         }
     }
 
@@ -363,9 +519,15 @@ $perWordLines
 $aggregatedReport
         """.trimIndent()
 
-        val body = GeminiRequestBuilder.buildTextBody(prompt)
-        postGenerateContent(modelId, apiKey, body, callTimeoutMs = 14_000L).map { json ->
-            extractText(json).trim()
+        val body = GeminiRequestBuilder.buildTextBody(prompt, modelId = modelId)
+        postGenerateContent(
+            modelId = modelId,
+            apiKey = apiKey,
+            body = body,
+            callTimeoutMs = TIMEOUT_PARENT_SUMMARY_MS,
+            operation = "parent_summary"
+        ).mapCatching { timed ->
+            ensureValidTextResponse(timed, operation = "parent_summary", modelId = modelId)
         }
     }
 
@@ -385,10 +547,26 @@ $aggregatedReport
 Transcribe exactly what is written in Arabic in this handwritten photo, letter by letter, keeping spelling mistakes; do not correct anything. Output only the exact Arabic words written by the student, separated by spaces.
         """.trimIndent()
 
-        val body = GeminiRequestBuilder.buildInlineMediaBody(prompt, mime, base64Img)
+        val body = GeminiRequestBuilder.buildInlineMediaBody(
+            prompt = prompt,
+            mimeType = mime,
+            base64Data = base64Img,
+            modelId = modelId
+        )
 
-        postGenerateContent(modelId, apiKey, body).map { json ->
-            val rawTranscript = extractText(json).trim()
+        postGenerateContent(
+            modelId = modelId,
+            apiKey = apiKey,
+            body = body,
+            callTimeoutMs = TIMEOUT_TRANSCRIPTION_MS,
+            operation = "paper_vision"
+        ).mapCatching { timed ->
+            val rawTranscript = ensureValidTextResponse(
+                timed,
+                operation = "paper_vision",
+                modelId = modelId,
+                allowEmptySpeech = true
+            )
             val dictationCheck = checkDictation(expectedText, rawTranscript)
             val suggestions = dictationCheck
                 .filter { !it.isCorrect }
@@ -428,19 +606,44 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                 put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
                 put("parameters", JSONObject().put("sampleCount", 1).put("aspectRatio", "16:9"))
             }
-            val result = executeJsonRequest(GeminiRequestBuilder.buildPostRequest(url, apiKey, body))
-            return@withContext result.mapCatching { json ->
-                val predictions = json.optJSONArray("predictions")
+            val result = executeJsonRequest(
+                req = GeminiRequestBuilder.buildPostRequest(url, apiKey, body),
+                callTimeoutMs = TIMEOUT_ILLUSTRATION_MS,
+                operation = "illustration",
+                modelId = cleanModel
+            )
+            return@withContext result.mapCatching { timed ->
+                val predictions = timed.json.optJSONArray("predictions")
                 val b64 = predictions?.optJSONObject(0)?.optString("bytesBase64Encoded").orEmpty()
-                if (b64.isBlank()) throw IllegalStateException("لم تُعد الخدمة صورة صالحة.")
+                if (b64.isBlank()) {
+                    throw recordFailure(
+                        operation = "illustration",
+                        modelId = cleanModel,
+                        code = "parse_error (empty_image)",
+                        latencyMs = timed.latencyMs,
+                        messageAr = "لم تُعد الخدمة صورة صالحة."
+                    )
+                }
                 cachedFile.writeBytes(Base64.decode(b64, Base64.DEFAULT))
                 cachedFile
             }
         } else {
             val body = GeminiRequestBuilder.buildImageGenerateContentBody(prompt)
-            return@withContext postGenerateContent(cleanModel, apiKey, body).mapCatching { json ->
-                val b64 = extractInlineBytes(json, mimePrefix = "image/")
-                    ?: throw IllegalStateException("لم تُعد الخدمة صورة صالحة.")
+            return@withContext postGenerateContent(
+                modelId = cleanModel,
+                apiKey = apiKey,
+                body = body,
+                callTimeoutMs = TIMEOUT_ILLUSTRATION_MS,
+                operation = "illustration"
+            ).mapCatching { timed ->
+                val b64 = extractInlineBytes(timed.json, mimePrefix = "image/")
+                    ?: throw recordFailure(
+                        operation = "illustration",
+                        modelId = cleanModel,
+                        code = "parse_error (missing_image_part)",
+                        latencyMs = timed.latencyMs,
+                        messageAr = "لم تُعد الخدمة صورة صالحة."
+                    )
                 cachedFile.writeBytes(Base64.decode(b64, Base64.DEFAULT))
                 cachedFile
             }
@@ -467,8 +670,21 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
             voiceName = voiceName
         )
 
-        postGenerateContent(modelId, apiKey, body, callTimeoutMs = 12_000L).mapCatching { json ->
-            saveAudioResponseToWav(json, cacheDir, "${textId}_${sentenceIndex}", cachedFile)
+        postGenerateContent(
+            modelId = modelId,
+            apiKey = apiKey,
+            body = body,
+            callTimeoutMs = TIMEOUT_SENTENCE_TTS_MS,
+            operation = "sentence_tts"
+        ).mapCatching { timed ->
+            saveAudioResponseToWav(
+                timed = timed,
+                operation = "sentence_tts",
+                modelId = modelId,
+                cacheDir = cacheDir,
+                prefix = "${textId}_${sentenceIndex}",
+                cachedFile = cachedFile
+            )
         }
     }
 
@@ -495,23 +711,98 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
             voiceName = voiceName
         )
 
-        postGenerateContent(modelId, apiKey, body, callTimeoutMs = 8_000L).mapCatching { json ->
-            saveAudioResponseToWav(json, cacheDir, "w_$hash", cachedFile)
+        postGenerateContent(
+            modelId = modelId,
+            apiKey = apiKey,
+            body = body,
+            callTimeoutMs = TIMEOUT_WORD_TTS_MS,
+            operation = "word_tts"
+        ).mapCatching { timed ->
+            saveAudioResponseToWav(
+                timed = timed,
+                operation = "word_tts",
+                modelId = modelId,
+                cacheDir = cacheDir,
+                prefix = "w_$hash",
+                cachedFile = cachedFile
+            )
         }
     }
 
+    private fun ensureValidTextResponse(
+        timed: TimedJsonResponse,
+        operation: String,
+        modelId: String,
+        allowEmptySpeech: Boolean = false
+    ): String {
+        val candidates = timed.json.optJSONArray("candidates")
+        if (candidates == null || candidates.length() == 0) {
+            val blockReason = timed.json.optJSONObject("promptFeedback")
+                ?.optString("blockReason")
+                ?.takeIf { it.isNotBlank() }
+            val detail = if (blockReason != null) "no_candidates:$blockReason" else "no_candidates"
+            throw recordFailure(
+                operation = operation,
+                modelId = modelId,
+                code = "parse_error ($detail)",
+                latencyMs = timed.latencyMs,
+                messageAr = "لم يُرجع النموذج استجابة صالحة."
+            )
+        }
+        val text = extractText(timed.json).trim()
+        if (text.isEmpty() && !allowEmptySpeech) {
+            val finishReason = candidates.optJSONObject(0)?.optString("finishReason").orEmpty()
+            val detail = if (finishReason.isNotBlank()) "empty_text:$finishReason" else "empty_text"
+            throw recordFailure(
+                operation = operation,
+                modelId = modelId,
+                code = "parse_error ($detail)",
+                latencyMs = timed.latencyMs,
+                messageAr = "لم يُرجع النموذج نصًا."
+            )
+        }
+        return text
+    }
+
     private fun saveAudioResponseToWav(
-        json: JSONObject,
+        timed: TimedJsonResponse,
+        operation: String,
+        modelId: String,
         cacheDir: File,
         prefix: String,
         cachedFile: File
     ): File {
-        val part = findInlineDataPart(json, mimePrefix = "audio/")
-            ?: throw IllegalStateException("الصوت غير متاح من النموذج المحدد.")
+        val part = findInlineDataPart(timed.json, mimePrefix = "audio/")
+            ?: throw recordFailure(
+                operation = operation,
+                modelId = modelId,
+                code = "parse_error (missing_audio_part)",
+                latencyMs = timed.latencyMs,
+                messageAr = "الصوت غير متاح من النموذج المحدد."
+            )
         val b64 = part.optString("data")
-        if (b64.isBlank()) throw IllegalStateException("الصوت غير متاح من النموذج المحدد.")
+        if (b64.isBlank()) {
+            throw recordFailure(
+                operation = operation,
+                modelId = modelId,
+                code = "parse_error (empty_audio_data)",
+                latencyMs = timed.latencyMs,
+                messageAr = "الصوت غير متاح من النموذج المحدد."
+            )
+        }
         val mime = part.optString("mimeType").lowercase()
-        val bytes = Base64.decode(b64, Base64.DEFAULT)
+        val bytes = try {
+            Base64.decode(b64, Base64.DEFAULT)
+        } catch (e: IllegalArgumentException) {
+            throw recordFailure(
+                operation = operation,
+                modelId = modelId,
+                code = "parse_error (invalid_base64_audio)",
+                latencyMs = timed.latencyMs,
+                messageAr = "تعذّر فك ترميز الملف الصوتي.",
+                cause = e
+            )
+        }
 
         val tempFile = File(cacheDir, "${prefix}_${System.nanoTime()}.wav.tmp")
         try {
@@ -597,14 +888,28 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
             when (probe.kind) {
                 ProbeKind.TEXT -> {
                     val body = GeminiRequestBuilder.buildTextBody(
-                        GeminiRequestBuilder.CONNECTION_TEST_TEXT_PROMPT
+                        prompt = GeminiRequestBuilder.CONNECTION_TEST_TEXT_PROMPT,
+                        modelId = probe.modelId
                     )
-                    postGenerateContent(probe.modelId, apiKey, body, callTimeoutMs = 10_000L).fold(
-                        onSuccess = { json ->
-                            val hasCandidates = (json.optJSONArray("candidates")?.length() ?: 0) > 0
+                    postGenerateContent(
+                        modelId = probe.modelId,
+                        apiKey = apiKey,
+                        body = body,
+                        callTimeoutMs = TIMEOUT_CONNECTION_TEST_MS,
+                        operation = "probe_text"
+                    ).fold(
+                        onSuccess = { timed ->
+                            val hasCandidates = (timed.json.optJSONArray("candidates")?.length() ?: 0) > 0
                             if (hasCandidates) {
                                 ModelConnectionResult(modelId = probe.modelId, isWorking = true)
                             } else {
+                                recordFailure(
+                                    operation = "probe_text",
+                                    modelId = probe.modelId,
+                                    code = "parse_error (no_candidates)",
+                                    latencyMs = timed.latencyMs,
+                                    messageAr = "لم يُرجع النموذج استجابة صالحة."
+                                )
                                 ModelConnectionResult(
                                     modelId = probe.modelId,
                                     isWorking = false,
@@ -625,11 +930,23 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                 ProbeKind.IMAGE_META -> {
                     val url = GeminiRequestBuilder.modelGetUrl(probe.modelId)
                     val req = GeminiRequestBuilder.buildGetRequest(url, apiKey)
-                    executeJsonRequest(req, callTimeoutMs = 10_000L).fold(
-                        onSuccess = { json ->
-                            if (json.optString("name").isNotBlank()) {
+                    executeJsonRequest(
+                        req = req,
+                        callTimeoutMs = TIMEOUT_CONNECTION_TEST_MS,
+                        operation = "probe_image",
+                        modelId = probe.modelId
+                    ).fold(
+                        onSuccess = { timed ->
+                            if (timed.json.optString("name").isNotBlank()) {
                                 ModelConnectionResult(modelId = probe.modelId, isWorking = true)
                             } else {
+                                recordFailure(
+                                    operation = "probe_image",
+                                    modelId = probe.modelId,
+                                    code = "parse_error (missing_model_name)",
+                                    latencyMs = timed.latencyMs,
+                                    messageAr = "تعذّر التحقق من بيانات النموذج."
+                                )
                                 ModelConnectionResult(
                                     modelId = probe.modelId,
                                     isWorking = false,
@@ -653,12 +970,25 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                         modelId = probe.modelId,
                         voiceName = voiceName
                     )
-                    postGenerateContent(probe.modelId, apiKey, body, callTimeoutMs = 10_000L).fold(
-                        onSuccess = { json ->
-                            val audioPart = findInlineDataPart(json, mimePrefix = "audio/")
+                    postGenerateContent(
+                        modelId = probe.modelId,
+                        apiKey = apiKey,
+                        body = body,
+                        callTimeoutMs = TIMEOUT_CONNECTION_TEST_MS,
+                        operation = "probe_tts"
+                    ).fold(
+                        onSuccess = { timed ->
+                            val audioPart = findInlineDataPart(timed.json, mimePrefix = "audio/")
                             if (audioPart != null && audioPart.optString("data").isNotBlank()) {
                                 ModelConnectionResult(modelId = probe.modelId, isWorking = true)
                             } else {
+                                recordFailure(
+                                    operation = "probe_tts",
+                                    modelId = probe.modelId,
+                                    code = "parse_error (missing_audio_part)",
+                                    latencyMs = timed.latencyMs,
+                                    messageAr = "الصوت غير متاح من النموذج المحدد."
+                                )
                                 ModelConnectionResult(
                                     modelId = probe.modelId,
                                     isWorking = false,
@@ -691,46 +1021,105 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
         modelId: String,
         apiKey: String,
         body: JSONObject,
-        callTimeoutMs: Long = 15_000L
-    ): Result<JSONObject> {
+        callTimeoutMs: Long = TIMEOUT_TRANSCRIPTION_MS,
+        operation: String = "generateContent"
+    ): Result<TimedJsonResponse> {
         val url = GeminiRequestBuilder.generateContentUrl(modelId)
         val req = GeminiRequestBuilder.buildPostRequest(url, apiKey, body)
-        return executeJsonRequest(req, callTimeoutMs)
+        return executeJsonRequest(req, callTimeoutMs, operation, modelId)
     }
 
     private fun executeJsonRequest(
         req: Request,
-        callTimeoutMs: Long = 15_000L
-    ): Result<JSONObject> {
+        callTimeoutMs: Long,
+        operation: String,
+        modelId: String
+    ): Result<TimedJsonResponse> {
+        val startNs = System.nanoTime()
+        fun elapsedMs(): Long = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+
         return try {
-            val callClient = if (callTimeoutMs == 15_000L) {
-                client
-            } else {
-                client.newBuilder().callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS).build()
-            }
+            val callClient = clientForTimeout(callTimeoutMs)
             callClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
+                val latency = elapsedMs()
                 if (!resp.isSuccessful) {
+                    val apiStatus = runCatching {
+                        JSONObject(raw).optJSONObject("error")?.optString("status")
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                    val code = if (apiStatus != null) "HTTP ${resp.code} ($apiStatus)" else "HTTP ${resp.code}"
                     val friendly = when (resp.code) {
-                        400, 404 -> "تعذّر الوصول للنموذج المحدد، تأكد من اسم النموذج في الإعدادات."
-                        401, 403 -> "مفتاح Gemini غير صالح أو تنقصه الصلاحية."
-                        429 -> "تم تجاوز حد الاستخدام، سنواصل بالوضع المحلي بهدوء."
-                        else -> "الخدمة الذكية مشغولة حاليًا (${resp.code})، سنكمل بالوضع المحلي."
+                        400, 404 -> "تعذّر الوصول للنموذج المحدد (${resp.code})."
+                        401, 403 -> "مفتاح Gemini غير صالح أو تنقصه الصلاحية (${resp.code})."
+                        429 -> "تم تجاوز حد الاستخدام المؤقت (429)."
+                        else -> "الخدمة الذكية مشغولة حاليًا (${resp.code})."
                     }
-                    return Result.failure(IllegalStateException(friendly))
+                    return Result.failure(
+                        recordFailure(operation, modelId, code, latency, friendly)
+                    )
                 }
-                Result.success(JSONObject(raw))
+                val parsedJson = try {
+                    JSONObject(raw)
+                } catch (je: JSONException) {
+                    return Result.failure(
+                        recordFailure(
+                            operation = operation,
+                            modelId = modelId,
+                            code = "parse_error (invalid_json)",
+                            latencyMs = latency,
+                            messageAr = "تعذّر قراءة استجابة الخدمة الذكية.",
+                            cause = je
+                        )
+                    )
+                }
+                Result.success(TimedJsonResponse(parsedJson, latency))
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: SocketTimeoutException) {
-            Result.failure(IllegalStateException("استغرق الاتصال وقتًا أطول من المعتاد، سنكمل بالوضع المحلي."))
-        } catch (_: InterruptedIOException) {
-            Result.failure(IllegalStateException("استغرق الاتصال وقتًا أطول من المعتاد، سنكمل بالوضع المحلي."))
-        } catch (_: IOException) {
-            Result.failure(IllegalStateException("لا يتوفر اتصال بالإنترنت، سنكمل بالوضع المحلي."))
-        } catch (_: Exception) {
-            Result.failure(IllegalStateException("تعذّر الاتصال بالخدمة الذكية حاليًا، سنكمل بالوضع المحلي."))
+        } catch (e: SocketTimeoutException) {
+            Result.failure(
+                recordFailure(
+                    operation = operation,
+                    modelId = modelId,
+                    code = "timeout",
+                    latencyMs = elapsedMs(),
+                    messageAr = "انتهت مهلة الاتصال بالخدمة الذكية.",
+                    cause = e
+                )
+            )
+        } catch (e: InterruptedIOException) {
+            Result.failure(
+                recordFailure(
+                    operation = operation,
+                    modelId = modelId,
+                    code = "timeout",
+                    latencyMs = elapsedMs(),
+                    messageAr = "انتهت مهلة الاتصال بالخدمة الذكية.",
+                    cause = e
+                )
+            )
+        } catch (e: IOException) {
+            Result.failure(
+                recordFailure(
+                    operation = operation,
+                    modelId = modelId,
+                    code = "network (${e.javaClass.simpleName})",
+                    latencyMs = elapsedMs(),
+                    messageAr = "لا يتوفر اتصال بالإنترنت.",
+                    cause = e
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(
+                recordFailure(
+                    operation = operation,
+                    modelId = modelId,
+                    code = "error (${e.javaClass.simpleName})",
+                    latencyMs = elapsedMs(),
+                    messageAr = "تعذّر الاتصال بالخدمة الذكية حاليًا.",
+                    cause = e
+                )
+            )
         }
     }
 
@@ -765,6 +1154,17 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
         }
         return null
     }
+
+    companion object {
+        const val CONNECT_TIMEOUT_MS = 15_000L
+        const val TIMEOUT_TRANSCRIPTION_MS = 45_000L
+        const val TIMEOUT_TEACHER_NOTE_MS = 30_000L
+        const val TIMEOUT_SENTENCE_TTS_MS = 40_000L
+        const val TIMEOUT_WORD_TTS_MS = 20_000L
+        const val TIMEOUT_PARENT_SUMMARY_MS = 60_000L
+        const val TIMEOUT_CONNECTION_TEST_MS = 20_000L
+        const val TIMEOUT_ILLUSTRATION_MS = 60_000L
+    }
 }
 
 class GeminiListener(
@@ -784,9 +1184,12 @@ class GeminiListener(
                 )
             },
             onFailure = { err ->
+                val detailedMsg = (err as? GeminiCallException)?.diagnostic?.let { diag ->
+                    "${diag.code} (${diag.latencyMs}ms) — ${diag.messageAr}"
+                } ?: (err.message ?: "تعذّر التفريغ عبر Gemini.")
                 EngineTranscript(
                     primary = "",
-                    errorMessage = err.message ?: "تعذّر التفريغ عبر Gemini."
+                    errorMessage = detailedMsg
                 )
             }
         )

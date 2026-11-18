@@ -145,4 +145,59 @@ class GeminiRequestBuilderTest {
         assertFalse(k1 == k2)
         assertFalse(k1 == k3)
     }
+
+    @Test
+    fun `per-call timeout constants match field-test specification`() {
+        assertEquals(45_000L, GeminiProvider.TIMEOUT_TRANSCRIPTION_MS)
+        assertEquals(30_000L, GeminiProvider.TIMEOUT_TEACHER_NOTE_MS)
+        assertEquals(40_000L, GeminiProvider.TIMEOUT_SENTENCE_TTS_MS)
+        assertEquals(20_000L, GeminiProvider.TIMEOUT_WORD_TTS_MS)
+        assertEquals(60_000L, GeminiProvider.TIMEOUT_PARENT_SUMMARY_MS)
+        assertEquals(20_000L, GeminiProvider.TIMEOUT_CONNECTION_TEST_MS)
+    }
+
+    @Test
+    fun `lowestThinkingConfigForModel selects lowest valid setting per model family and omits when unsure`() {
+        val g4 = GeminiRequestBuilder.lowestThinkingConfigForModel("gemini-4-hydrogen")
+        assertEquals("low", g4?.getString("thinkingLevel"))
+        assertFalse(g4?.has("thinkingBudget") == true)
+
+        val g3Flash = GeminiRequestBuilder.lowestThinkingConfigForModel("gemini-3-flash-preview")
+        assertEquals("minimal", g3Flash?.getString("thinkingLevel"))
+
+        val g3Pro = GeminiRequestBuilder.lowestThinkingConfigForModel("gemini-3.1-pro-preview")
+        assertEquals("low", g3Pro?.getString("thinkingLevel"))
+
+        val g25Flash = GeminiRequestBuilder.lowestThinkingConfigForModel("gemini-2.5-flash")
+        assertEquals(0, g25Flash?.getInt("thinkingBudget"))
+
+        val g25Pro = GeminiRequestBuilder.lowestThinkingConfigForModel("gemini-2.5-pro")
+        assertEquals(128, g25Pro?.getInt("thinkingBudget"))
+
+        assertNull(GeminiRequestBuilder.lowestThinkingConfigForModel("gemini-3.8-flash-tts"))
+        assertNull(GeminiRequestBuilder.lowestThinkingConfigForModel("gemini-nano-banana-2.1"))
+        assertNull(GeminiRequestBuilder.lowestThinkingConfigForModel("unknown-custom-model"))
+
+        val teacherBody = GeminiRequestBuilder.buildTextBody(
+            prompt = "اختبار",
+            responseMimeType = "application/json",
+            modelId = "gemini-4-hydrogen"
+        )
+        val genCfg = teacherBody.getJSONObject("generationConfig")
+        assertEquals("application/json", genCfg.getString("responseMimeType"))
+        assertEquals("low", genCfg.getJSONObject("thinkingConfig").getString("thinkingLevel"))
+
+        val transcribeBody = GeminiRequestBuilder.buildInlineMediaBody(
+            prompt = "Transcribe",
+            mimeType = "audio/wav",
+            base64Data = "UklGRg==",
+            modelId = "gemini-4-hydrogen"
+        )
+        assertEquals(
+            "low",
+            transcribeBody.getJSONObject("generationConfig")
+                .getJSONObject("thinkingConfig")
+                .getString("thinkingLevel")
+        )
+    }
 }

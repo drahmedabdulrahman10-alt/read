@@ -17,6 +17,7 @@ class AudioPlayer {
     fun play(
         file: File,
         speed: Float = 1.0f,
+        toggleIfSameFile: Boolean = false,
         onCompletion: () -> Unit = {},
         onError: (String) -> Unit = {}
     ) {
@@ -24,7 +25,7 @@ class AudioPlayer {
             onError("ملف الصوت غير موجود.")
             return
         }
-        if (_playingFileName.value == file.name) {
+        if (toggleIfSameFile && _playingFileName.value == file.name) {
             stop()
             return
         }

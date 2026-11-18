@@ -45,6 +45,12 @@ interface ReadingAttemptLogDao {
         overriddenWordsJson: String
     )
 
+    @Query("UPDATE reading_attempt_logs SET engineNote = :engineNote WHERE id = :id")
+    suspend fun updateEngineNote(
+        id: Long,
+        engineNote: String?
+    )
+
     @Query("SELECT COALESCE(SUM(overriddenCount), 0) FROM reading_attempt_logs")
     fun observeTotalReadingOverrides(): Flow<Int>
 

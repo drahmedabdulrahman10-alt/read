@@ -39,7 +39,7 @@ interface SpeechListener {
  * DeviceListener uses Android's SpeechRecognizer (ar-SA), checking offline Arabic support up front
  * on API 33+ and persisting any offline-language fallback (error 12/13) across the process and DataStore.
  */
-class DeviceListener(
+open class DeviceListener(
     private val context: Context,
     private val settingsDataStore: SettingsDataStore? = null
 ) : SpeechListener {
@@ -164,11 +164,7 @@ class DeviceListener(
             override fun onEvent(eventType: Int, params: Bundle?) {}
 
             override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
-                    .orEmpty()
+                val partial = extractPartialText(partialResults)
                 if (partial.isNotEmpty()) {
                     latestPartial = partial
                 }
@@ -268,8 +264,32 @@ class DeviceListener(
     }
 
     companion object {
+        internal const val EXTRA_UNSTABLE_TEXT = "android.speech.extra.UNSTABLE_TEXT"
+
         @Volatile
         internal var forceOnlineRecognition: Boolean = false
+
+        val isForceOnlineRecognition: Boolean
+            get() = forceOnlineRecognition
+
+        internal fun extractPartialText(partialResults: Bundle?): String {
+            if (partialResults == null) return ""
+            val stable = partialResults
+                .getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull { it.isNotBlank() }
+                ?.trim()
+                .orEmpty()
+            val unstable = partialResults
+                .getStringArrayList(EXTRA_UNSTABLE_TEXT)
+                ?.firstOrNull { it.isNotBlank() }
+                ?.trim()
+                .orEmpty()
+            return when {
+                stable.isNotEmpty() && unstable.isNotEmpty() -> "$stable $unstable".trim()
+                stable.isNotEmpty() -> stable
+                else -> unstable
+            }
+        }
 
         fun isRecognitionSupported(context: Context): Boolean {
             return SpeechRecognizer.isRecognitionAvailable(context) ||
@@ -341,6 +361,7 @@ class LiveSpeechSession(
     private val collectedPrimaries = mutableListOf<String>()
     private val collectedAlternatives = mutableListOf<List<String>>()
     private var currentSegmentPartial: String = ""
+    private var lastNonBlankPartialSnapshot: String = ""
     private var lastFatalError: String? = null
     private var pendingFinalResult = CompletableDeferred<Unit>()
     private var waitingForFinal = false
@@ -412,16 +433,14 @@ class LiveSpeechSession(
         override fun onEvent(eventType: Int, params: Bundle?) {}
 
         override fun onPartialResults(partialResults: Bundle?) {
-            val partial = partialResults
-                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull()
-                ?.trim()
-                .orEmpty()
+            val partial = DeviceListener.extractPartialText(partialResults)
             if (partial.isNotEmpty()) {
                 notifyReadyOnce()
                 currentSegmentPartial = partial
                 val prefix = collectedPrimaries.joinToString(" ")
-                onPartialSegment(if (prefix.isBlank()) partial else "$prefix $partial")
+                val full = if (prefix.isBlank()) partial else "$prefix $partial"
+                lastNonBlankPartialSnapshot = full
+                onPartialSegment(full)
             }
         }
 
@@ -518,6 +537,7 @@ class LiveSpeechSession(
         recognizer = null
 
         val combinedPrimary = collectedPrimaries.joinToString(" ").trim()
+            .ifEmpty { lastNonBlankPartialSnapshot.trim() }
         val maxAltCount = collectedAlternatives.maxOfOrNull { it.size } ?: 0
         val mergedAlternatives = (0 until maxAltCount).map { altIdx ->
             collectedAlternatives.mapNotNull { segAlts ->
@@ -542,6 +562,7 @@ class LiveSpeechSession(
         sessionActive = false
         waitingForFinal = false
         currentSegmentPartial = ""
+        lastNonBlankPartialSnapshot = ""
         onRmsLevel(0f)
         scope.launch(Dispatchers.Main) {
             runCatching { recognizer?.cancel() }

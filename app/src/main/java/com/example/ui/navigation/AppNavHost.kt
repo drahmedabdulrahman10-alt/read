@@ -157,7 +157,10 @@ fun AppNavHost(container: AppContainer) {
                 factory = LabViewModel.Factory(
                     context = context.applicationContext,
                     repository = container.repository,
-                    audioPlayer = container.audioPlayer
+                    audioPlayer = container.audioPlayer,
+                    settingsDataStore = container.settingsDataStore,
+                    ttsEngine = container.ttsEngine,
+                    aiProvider = container.aiProvider
                 )
             )
             LabScreen(
