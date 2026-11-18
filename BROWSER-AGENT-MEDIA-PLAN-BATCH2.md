@@ -15,7 +15,7 @@ Open https://aistudio.google.com/generate-speech , click "Create new dialog" (mo
 One-time setup: speaker card on the right → choose voice **Lumi** (Tutor, "Warm and approachable"). Then "Style" → type and press Enter, then Escape:
 `Calm, clear Arabic teacher reading Modern Standard Arabic aloud to a teenage learner. Pronounce every short vowel exactly as written. Moderate pace. Pause for a full second after each sentence.`
 
-For each step: click the text box, Ctrl+A, paste the text, Ctrl+Enter, wait until the player shows a duration, pause it, click Download, then rename the file to the given name.
+For each step: click the text box, Ctrl+A, paste the text, Ctrl+Enter, wait until the player shows a duration, pause it, then post it in the chat with its step code and file name.
 
 ### A1. File name: `level1_workshop_story.wav`
 
