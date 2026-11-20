@@ -9,6 +9,8 @@ import android.speech.tts.Voice
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ai.GeminiCallException
 import com.example.data.ai.GeminiDiagnosticError
+import com.example.data.ai.GeminiFallbackCoordinator
+import com.example.data.ai.GeminiTtsQuotaState
 import com.example.data.ai.ResolvedModelUsage
 import com.example.data.local.prefs.AppSettings
 import com.example.domain.model.GeminiModelsConfig
@@ -21,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -30,6 +33,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.sin
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -38,12 +43,59 @@ class SpeechAndNarrationResilienceTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    private fun writeSineWav(
+        file: File,
+        durationMs: Int = 1_000,
+        amplitude: Double = 0.20,
+        freqHz: Double = 320.0,
+        sampleRate: Int = WavRecorder.SAMPLE_RATE
+    ): File {
+        val sampleCount = (sampleRate * durationMs) / 1_000
+        val pcm = ByteArray(sampleCount * 2)
+        for (i in 0 until sampleCount) {
+            val v = (sin(2.0 * PI * freqHz * i / sampleRate) * amplitude * 32767.0).toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            pcm[i * 2] = (v and 0xFF).toByte()
+            pcm[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+        }
+        WavRecorder.writePcmAsWav(pcm, file, sampleRate = sampleRate)
+        return file
+    }
+
+    private fun writeSilentWav(
+        file: File,
+        durationMs: Int = 1_000,
+        sampleRate: Int = WavRecorder.SAMPLE_RATE
+    ): File {
+        val sampleCount = (sampleRate * durationMs) / 1_000
+        WavRecorder.writePcmAsWav(ByteArray(sampleCount * 2), file, sampleRate = sampleRate)
+        return file
+    }
+
+    private fun writeLowNoiseWav(
+        file: File,
+        durationMs: Int = 1_000,
+        maxAmpShort: Int = 120,
+        sampleRate: Int = WavRecorder.SAMPLE_RATE
+    ): File {
+        val sampleCount = (sampleRate * durationMs) / 1_000
+        val pcm = ByteArray(sampleCount * 2)
+        var seed = 1337L
+        for (i in 0 until sampleCount) {
+            seed = (seed * 1103515245L + 12345L) and 0x7FFFFFFFL
+            val norm = ((seed % 2001L) - 1000L) / 1000.0
+            val v = (norm * maxAmpShort).toInt()
+            pcm[i * 2] = (v and 0xFF).toByte()
+            pcm[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+        }
+        WavRecorder.writePcmAsWav(pcm, file, sampleRate = sampleRate)
+        return file
+    }
+
     @Test
     fun `BOTH mode waits for Gemini verbatim transcript when device transcript is empty and grades repetitions and errors`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val wavFile = tempFolder.newFile("hesitant.wav").apply {
-            writeBytes(ByteArray(256) { 1 })
-        }
+        val wavFile = writeSineWav(tempFolder.newFile("hesitant.wav"), durationMs = 1_000)
 
         val silentDevice = object : DeviceListener(context) {
             override suspend fun transcribe(wavFile: File?): EngineTranscript {
@@ -92,9 +144,7 @@ class SpeechAndNarrationResilienceTest {
     @Test
     fun `BOTH mode writes Gemini failure code and latency into engineNote`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val wavFile = tempFolder.newFile("timeout_case.wav").apply {
-            writeBytes(ByteArray(256) { 2 })
-        }
+        val wavFile = writeSineWav(tempFolder.newFile("timeout_case.wav"), durationMs = 1_000)
 
         val silentDevice = object : DeviceListener(context) {
             override suspend fun transcribe(wavFile: File?): EngineTranscript {
@@ -264,7 +314,7 @@ class SpeechAndNarrationResilienceTest {
         assertEquals("ar-xa-x-arz-local", diagUi.ttsChosenVoiceName)
         assertTrue(diagUi.recognizerModeSummary.contains("Online"))
         assertTrue(diagUi.aiEnabledSummary.contains("مفعّل"))
-        assertTrue(diagUi.configuredModelsSummary.contains("gemini-4-hydrogen"))
+        assertTrue(diagUi.configuredModelsSummary.contains("تلقائي"))
         assertTrue(diagUi.lastGeminiErrorSummary.contains("45010ms"))
         assertTrue(diagUi.lastGeminiErrorSummary.contains("timeout"))
     }
@@ -313,9 +363,7 @@ class SpeechAndNarrationResilienceTest {
 
         // DEVICE mode with recorded WAV grades from Gemini when device transcript is empty and Gemini is reachable
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val wavFile = tempFolder.newFile("device_hesitant.wav").apply {
-            writeBytes(ByteArray(256) { 3 })
-        }
+        val wavFile = writeSineWav(tempFolder.newFile("device_hesitant.wav"), durationMs = 1_000)
         val emptyDevice = object : DeviceListener(context) {
             override suspend fun transcribe(wavFile: File?): EngineTranscript = EngineTranscript(primary = "")
         }
@@ -340,7 +388,7 @@ class SpeechAndNarrationResilienceTest {
         assertEquals("دخل خالد غرفة الرسم", capture.primaryTranscript)
         assertEquals("دخل خالد غرفة الرسم", capture.geminiTranscript)
 
-        // Lab diagnostics shows actual fallback model used
+        // Lab diagnostics shows actual fallback model used and TTS 429 quota note
         val diagWithFallback = LabViewModel.buildDiagnosticsUi(
             settings = AppSettings(aiEnabled = true, hasApiKey = true),
             ttsDiag = TtsDiagnostics(enginePackage = "com.google.android.tts", isReady = true),
@@ -353,9 +401,168 @@ class SpeechAndNarrationResilienceTest {
                     configuredModel = "gemini-4-hydrogen",
                     actualModel = "gemini-2.5-flash"
                 )
+            ),
+            ttsQuotaState = GeminiTtsQuotaState(
+                isQuotaExhausted = true,
+                exhaustedUntilMs = System.currentTimeMillis() + 60_000L,
+                noteAr = GeminiFallbackCoordinator.TTS_QUOTA_EXHAUSTED_NOTE_AR
             )
         )
         assertTrue(diagWithFallback.actualModelsSummary.orEmpty().contains("gemini-2.5-flash"))
         assertTrue(diagWithFallback.actualModelsSummary.orEmpty().contains("gemini-4-hydrogen"))
+        assertNotNull(diagWithFallback.ttsQuotaNoteAr)
+        assertTrue(diagWithFallback.ttsQuotaNoteAr!!.contains("429"))
+    }
+
+    @Test
+    fun `energy gate rejects silence and low background noise and brief click while accepting synthetic tone`() = runTest {
+        val silentFile = writeSilentWav(tempFolder.newFile("silent_1s.wav"), durationMs = 1_000)
+        val lowNoiseFile = writeLowNoiseWav(tempFolder.newFile("low_noise_1s.wav"), durationMs = 1_000, maxAmpShort = 120)
+        val toneFile = writeSineWav(tempFolder.newFile("tone_1s.wav"), durationMs = 1_000, amplitude = 0.15)
+        val softShortWordFile = writeSineWav(tempFolder.newFile("soft_word.wav"), durationMs = 300, amplitude = 0.06)
+
+        // Single 40ms click inside 1s of silence should also be rejected
+        val clickSamples = ShortArray(WavRecorder.SAMPLE_RATE)
+        for (i in 0 until (WavRecorder.SAMPLE_RATE * 40 / 1000)) {
+            clickSamples[i] = (sin(2.0 * PI * 400.0 * i / WavRecorder.SAMPLE_RATE) * 0.4 * 32767.0).toInt().toShort()
+        }
+        val clickMetrics = AudioSpeechGate.analyzePcm16(clickSamples, WavRecorder.SAMPLE_RATE)
+
+        val silentMetrics = AudioSpeechGate.analyzeWav(silentFile)
+        val lowNoiseMetrics = AudioSpeechGate.analyzeWav(lowNoiseFile)
+        val toneMetrics = AudioSpeechGate.analyzeWav(toneFile)
+        val softWordMetrics = AudioSpeechGate.analyzeWav(softShortWordFile)
+
+        assertFalse("Pure silence must fail energy gate: $silentMetrics", silentMetrics.hasSpeech)
+        assertEquals(0L, silentMetrics.voicedDurationMs)
+        assertFalse("Low ambient noise must fail energy gate: $lowNoiseMetrics", lowNoiseMetrics.hasSpeech)
+        assertFalse("Brief 40ms click must fail energy gate: $clickMetrics", clickMetrics.hasSpeech)
+
+        assertTrue("Synthetic tone must pass energy gate: $toneMetrics", toneMetrics.hasSpeech)
+        assertTrue(toneMetrics.voicedDurationMs >= 900L)
+        assertTrue(toneMetrics.voicedFrameRatio >= 0.9f)
+        assertTrue("Short soft voiced tone must pass energy gate: $softWordMetrics", softWordMetrics.hasSpeech)
+
+        // ReadingCoordinator must NOT call Gemini when WAV is silent and must return لم أسمعك
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var geminiCalls = 0
+        val countingGemini = object : SpeechListener {
+            override suspend fun transcribe(wavFile: File?): EngineTranscript {
+                geminiCalls++
+                return EngineTranscript(primary = "نلتقي عند تقاطع الشوارع")
+            }
+        }
+        val silentDevice = object : DeviceListener(context) {
+            override suspend fun transcribe(wavFile: File?): EngineTranscript = EngineTranscript(primary = "")
+        }
+        val coordinator = ReadingCoordinator(
+            context = context,
+            wavRecorder = WavRecorder(context),
+            deviceListener = silentDevice,
+            geminiListener = countingGemini
+        )
+
+        val bothRes = coordinator.transcribeRecordedWav(
+            mode = SpeechEngineMode.BOTH,
+            wavFile = silentFile,
+            durationMs = 1_500L,
+            expectedText = "ذَهَبَ سَامِي إِلَى المَلْعَبِ."
+        )
+        assertEquals(0, geminiCalls)
+        assertEquals("", bothRes.primaryTranscript)
+        assertTrue(bothRes.errorMessage.orEmpty().contains("لم أسمعك"))
+
+        val geminiOnlyRes = coordinator.transcribeRecordedWav(
+            mode = SpeechEngineMode.GEMINI,
+            wavFile = lowNoiseFile,
+            durationMs = 1_500L,
+            expectedText = "ذَهَبَ سَامِي إِلَى المَلْعَبِ."
+        )
+        assertEquals(0, geminiCalls)
+        assertEquals("", geminiOnlyRes.primaryTranscript)
+        assertTrue(geminiOnlyRes.errorMessage.orEmpty().contains("لم أسمعك"))
+    }
+
+    @Test
+    fun `unreliable transcript guard rejects zero-overlap Gemini hallucination when device heard nothing and voiced duration is very short`() = runTest {
+        val expected = "ذَهَبَ سَامِي إِلَى المَلْعَبِ."
+        val hallucination = "نلتقي عند تقاطع الشوارع"
+
+        // All 3 conditions met -> unreliable (true)
+        assertTrue(
+            AudioSpeechGate.isUnreliableGeminiTranscript(
+                expectedSentence = expected,
+                geminiTranscript = hallucination,
+                deviceTranscript = null,
+                voicedDurationMs = 260L
+            )
+        )
+        assertTrue(
+            AudioSpeechGate.isUnreliableGeminiTranscript(
+                expectedSentence = expected,
+                geminiTranscript = hallucination,
+                deviceTranscript = "   ",
+                voicedDurationMs = 400L
+            )
+        )
+
+        // Any single condition missing -> NOT rejected (false)
+        // 1) Has overlap with expected sentence
+        assertFalse(
+            AudioSpeechGate.isUnreliableGeminiTranscript(
+                expectedSentence = expected,
+                geminiTranscript = "ذهب احمد",
+                deviceTranscript = null,
+                voicedDurationMs = 300L
+            )
+        )
+        // 2) Device recognizer heard something
+        assertFalse(
+            AudioSpeechGate.isUnreliableGeminiTranscript(
+                expectedSentence = expected,
+                geminiTranscript = hallucination,
+                deviceTranscript = "تقاطع",
+                voicedDurationMs = 300L
+            )
+        )
+        // 3) Voiced duration is not short (>= 600ms)
+        assertFalse(
+            AudioSpeechGate.isUnreliableGeminiTranscript(
+                expectedSentence = expected,
+                geminiTranscript = hallucination,
+                deviceTranscript = null,
+                voicedDurationMs = 1_200L
+            )
+        )
+
+        // End-to-end through ReadingCoordinator in BOTH mode with a short 260ms burst that passes energy gate
+        // but triggers hallucination guard so words are NOT marked wrong and retry is requested.
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val shortBurstWav = writeSineWav(tempFolder.newFile("short_burst.wav"), durationMs = 260, amplitude = 0.12)
+        val silentDevice = object : DeviceListener(context) {
+            override suspend fun transcribe(wavFile: File?): EngineTranscript = EngineTranscript(primary = "")
+        }
+        val hallucinatingGemini = object : SpeechListener {
+            override suspend fun transcribe(wavFile: File?): EngineTranscript =
+                EngineTranscript(primary = hallucination, alternatives = listOf(hallucination))
+        }
+        val coordinator = ReadingCoordinator(
+            context = context,
+            wavRecorder = WavRecorder(context),
+            deviceListener = silentDevice,
+            geminiListener = hallucinatingGemini
+        )
+
+        val capture = coordinator.transcribeRecordedWav(
+            mode = SpeechEngineMode.BOTH,
+            wavFile = shortBurstWav,
+            durationMs = 1_200L,
+            expectedText = expected
+        )
+
+        assertEquals("", capture.primaryTranscript)
+        assertTrue(capture.alternatives.isEmpty())
+        assertTrue(capture.errorMessage.orEmpty().contains("أعِد المحاولة"))
+        assertTrue(capture.engineNote.orEmpty().contains("تفريغ غير موثوق"))
     }
 }

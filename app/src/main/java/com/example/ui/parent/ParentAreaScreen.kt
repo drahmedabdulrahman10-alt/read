@@ -762,6 +762,24 @@ private fun ParentSettingsContent(
                 }
             }
 
+            if (!state.ttsQuotaNoteAr.isNullOrBlank()) {
+                Surface(
+                    color = CalmAmberContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CalmAmber.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("parent_tts_quota_note")
+                ) {
+                    Text(
+                        text = state.ttsQuotaNoteAr,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = DeepNavy,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -886,8 +904,14 @@ private fun ParentSettingsContent(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    val displayProbeId = if (GeminiModelsConfig.isAutoFastFlash(res.modelId)) {
+                                        res.actualModelId.takeIf { it.isNotBlank() && !GeminiModelsConfig.isAutoFastFlash(it) }
+                                            ?: GeminiModelsConfig.displayModelLabel(res.modelId)
+                                    } else {
+                                        res.modelId
+                                    }
                                     Text(
-                                        text = res.modelId,
+                                        text = displayProbeId,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = DeepNavy
@@ -999,12 +1023,16 @@ private fun ParentSettingsContent(
                             fontWeight = FontWeight.SemiBold
                         )
                         state.resolvedModels.forEach { usage ->
-                            Text(
-                                text = if (usage.didFallback) {
+                            val line = when {
+                                usage.didFallback ->
                                     "• ${usage.roleLabelAr}: ${usage.actualModel} (بديل تلقائي عن ${usage.configuredModel})"
-                                } else {
+                                GeminiModelsConfig.isAutoFastFlash(usage.configuredModel) ->
+                                    "• ${usage.roleLabelAr}: ${usage.actualModel} (تلقائي)"
+                                else ->
                                     "• ${usage.roleLabelAr}: ${usage.actualModel}"
-                                },
+                            }
+                            Text(
+                                text = line,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = DeepNavy
                             )
@@ -1015,10 +1043,16 @@ private fun ParentSettingsContent(
             if (showModelsSection) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "القيمة «auto» تختار أسرع نموذج Flash مستقر تلقائيًا من قائمة حسابك. اكتب اسم نموذج صريح (مثل gemini-4-hydrogen) فقط إذا رغبت في تحديده يدويًا.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedNavy
+                    )
                     OutlinedTextField(
                         value = transcriptionModel,
                         onValueChange = { transcriptionModel = it },
                         label = { Text("نموذج تفريغ الصوت") },
+                        placeholder = { Text("auto (أسرع Flash)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1026,6 +1060,7 @@ private fun ParentSettingsContent(
                         value = coachModel,
                         onValueChange = { coachModel = it },
                         label = { Text("نموذج المدرّب الذكي") },
+                        placeholder = { Text("auto (أسرع Flash)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1033,6 +1068,7 @@ private fun ParentSettingsContent(
                         value = visionModel,
                         onValueChange = { visionModel = it },
                         label = { Text("نموذج قراءة الورق (Vision)") },
+                        placeholder = { Text("auto (أسرع Flash)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

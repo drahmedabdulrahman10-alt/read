@@ -2,7 +2,9 @@ package com.example.data.speech
 
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import com.example.data.ai.GeminiListener
+import com.example.data.ai.GeminiProvider
 import com.example.data.local.prefs.AppSettings
 import com.example.domain.model.SpeechEngineMode
 import com.example.domain.reading.ArabicTextUtils
@@ -10,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import java.io.File
+import java.util.Locale
 
 data class ReadingCaptureResult(
     val effectiveMode: SpeechEngineMode,
@@ -171,8 +174,23 @@ class ReadingCoordinator(
     ): ReadingCaptureResult {
         val wavExists = wavFile != null && wavFile.exists() && wavFile.length() > 44L
         val wavName = wavFile?.name
+        val speechMetrics = if (wavExists) AudioSpeechGate.analyzeWav(wavFile) else null
         if (expectedText.isNotEmpty()) {
             deviceListener.setExpectedTextHint(expectedText)
+        }
+
+        fun formatMetricsTag(m: WavSpeechMetrics): String = String.format(
+            Locale.US,
+            "rms=%.4f peak=%.4f voicedRatio=%.2f voicedMs=%d/%d",
+            m.overallRms,
+            m.peakFrameRms,
+            m.voicedFrameRatio,
+            m.voicedDurationMs,
+            m.totalDurationMs
+        )
+
+        fun logDiag(msg: String) {
+            runCatching { Log.i(GeminiProvider.DIAG_LOG_TAG, msg) }
         }
 
         return when (mode) {
@@ -186,8 +204,45 @@ class ReadingCoordinator(
                     initialNote = initialNote
                 )
                 if (ArabicTextUtils.normalizeForReading(devCapture.primaryTranscript).isBlank() && wavExists) {
+                    if (speechMetrics != null && !speechMetrics.hasSpeech) {
+                        val metricsTag = formatMetricsTag(speechMetrics)
+                        logDiag("ENERGY_GATE mode=DEVICE action=skip_gemini $metricsTag")
+                        val note = listOfNotNull(
+                            initialNote,
+                            "بوابة الصوت: لم يُلتقَط كلام واضح ($metricsTag)"
+                        ).joinToString(" | ").ifBlank { null }
+                        return devCapture.copy(
+                            engineNote = note,
+                            errorMessage = SILENCE_RETRY_MESSAGE_AR
+                        )
+                    }
                     val gem = safeTranscribe(geminiListener, wavFile)
                     if (ArabicTextUtils.normalizeForReading(gem.primary).isNotBlank()) {
+                        val voicedMs = speechMetrics?.voicedDurationMs ?: durationMs
+                        if (AudioSpeechGate.isUnreliableGeminiTranscript(
+                                expectedSentence = expectedText,
+                                geminiTranscript = gem.primary,
+                                deviceTranscript = null,
+                                voicedDurationMs = voicedMs
+                            )
+                        ) {
+                            logDiag("HALLUCINATION_GUARD mode=DEVICE action=reject_unreliable voicedMs=$voicedMs")
+                            val note = listOfNotNull(
+                                initialNote,
+                                "تفريغ غير موثوق (تطابق=0، صوت=${voicedMs}ms)؛ طُلب إعادة المحاولة"
+                            ).joinToString(" | ").ifBlank { null }
+                            return ReadingCaptureResult(
+                                effectiveMode = SpeechEngineMode.BOTH,
+                                primaryTranscript = "",
+                                alternatives = emptyList(),
+                                deviceTranscript = null,
+                                geminiTranscript = gem.primary,
+                                wavFileName = wavName,
+                                durationMs = durationMs,
+                                engineNote = note,
+                                errorMessage = SILENCE_RETRY_MESSAGE_AR
+                            )
+                        }
                         val note = listOfNotNull(
                             initialNote,
                             "محرّك الجهاز لم يُرجع نصًا؛ تم التقييم عبر Gemini"
@@ -208,10 +263,55 @@ class ReadingCoordinator(
                 devCapture
             }
             SpeechEngineMode.GEMINI -> {
+                if (wavExists && speechMetrics != null && !speechMetrics.hasSpeech) {
+                    val metricsTag = formatMetricsTag(speechMetrics)
+                    logDiag("ENERGY_GATE mode=GEMINI action=skip_gemini $metricsTag")
+                    val note = listOfNotNull(
+                        initialNote,
+                        "بوابة الصوت: لم يُلتقَط كلام واضح ($metricsTag)"
+                    ).joinToString(" | ").ifBlank { null }
+                    return ReadingCaptureResult(
+                        effectiveMode = SpeechEngineMode.GEMINI,
+                        primaryTranscript = "",
+                        alternatives = emptyList(),
+                        deviceTranscript = null,
+                        geminiTranscript = null,
+                        wavFileName = wavName,
+                        durationMs = durationMs,
+                        engineNote = note,
+                        errorMessage = SILENCE_RETRY_MESSAGE_AR
+                    )
+                }
                 val gem = if (wavExists || (wavFile != null && wavFile.exists())) {
                     safeTranscribe(geminiListener, wavFile)
                 } else {
                     EngineTranscript(primary = "", errorMessage = "ملف WAV غير متوفر لإرساله إلى Gemini.")
+                }
+                val voicedMs = speechMetrics?.voicedDurationMs ?: durationMs
+                if (ArabicTextUtils.normalizeForReading(gem.primary).isNotBlank() &&
+                    AudioSpeechGate.isUnreliableGeminiTranscript(
+                        expectedSentence = expectedText,
+                        geminiTranscript = gem.primary,
+                        deviceTranscript = null,
+                        voicedDurationMs = voicedMs
+                    )
+                ) {
+                    logDiag("HALLUCINATION_GUARD mode=GEMINI action=reject_unreliable voicedMs=$voicedMs")
+                    val note = listOfNotNull(
+                        initialNote,
+                        "تفريغ غير موثوق (تطابق=0، صوت=${voicedMs}ms)؛ طُلب إعادة المحاولة"
+                    ).joinToString(" | ").ifBlank { null }
+                    return ReadingCaptureResult(
+                        effectiveMode = SpeechEngineMode.GEMINI,
+                        primaryTranscript = "",
+                        alternatives = emptyList(),
+                        deviceTranscript = null,
+                        geminiTranscript = gem.primary,
+                        wavFileName = wavName,
+                        durationMs = durationMs,
+                        engineNote = note,
+                        errorMessage = SILENCE_RETRY_MESSAGE_AR
+                    )
                 }
                 if (ArabicTextUtils.normalizeForReading(gem.primary).isBlank() &&
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -256,6 +356,26 @@ class ReadingCoordinator(
             }
             SpeechEngineMode.BOTH -> coroutineScope {
                 val hasWav = wavFile != null && wavFile.exists()
+                if (wavExists && speechMetrics != null && !speechMetrics.hasSpeech) {
+                    val metricsTag = formatMetricsTag(speechMetrics)
+                    logDiag("ENERGY_GATE mode=BOTH action=skip_gemini $metricsTag")
+                    val note = listOfNotNull(
+                        initialNote,
+                        "بوابة الصوت: لم يُلتقَط كلام واضح ($metricsTag)"
+                    ).joinToString(" | ").ifBlank { null }
+                    return@coroutineScope ReadingCaptureResult(
+                        effectiveMode = SpeechEngineMode.BOTH,
+                        primaryTranscript = "",
+                        alternatives = emptyList(),
+                        deviceTranscript = null,
+                        geminiTranscript = null,
+                        wavFileName = wavName,
+                        durationMs = durationMs,
+                        engineNote = note,
+                        errorMessage = SILENCE_RETRY_MESSAGE_AR
+                    )
+                }
+
                 val gemDeferred = async {
                     if (hasWav) {
                         safeTranscribe(geminiListener, wavFile)
@@ -276,7 +396,19 @@ class ReadingCoordinator(
 
                 val devEffective = dev.primary.trim().ifEmpty { fallbackPartial.trim() }
                 val usedPartialInBoth = dev.primary.isBlank() && devEffective.isNotBlank()
-                val useGemini = ArabicTextUtils.normalizeForReading(gem.primary).isNotBlank()
+                val voicedMs = speechMetrics?.voicedDurationMs ?: durationMs
+                val gemUnreliable = ArabicTextUtils.normalizeForReading(gem.primary).isNotBlank() &&
+                    AudioSpeechGate.isUnreliableGeminiTranscript(
+                        expectedSentence = expectedText,
+                        geminiTranscript = gem.primary,
+                        deviceTranscript = devEffective,
+                        voicedDurationMs = voicedMs
+                    )
+                if (gemUnreliable) {
+                    logDiag("HALLUCINATION_GUARD mode=BOTH action=reject_unreliable voicedMs=$voicedMs")
+                }
+
+                val useGemini = !gemUnreliable && ArabicTextUtils.normalizeForReading(gem.primary).isNotBlank()
                 val primary = if (useGemini) gem.primary else devEffective
                 val alts = if (useGemini) {
                     (gem.alternatives + dev.alternatives + listOfNotNull(devEffective.takeIf { it.isNotBlank() }))
@@ -289,6 +421,9 @@ class ReadingCoordinator(
                 }
                 val noteParts = mutableListOf<String>()
                 initialNote?.let { noteParts.add(it) }
+                if (gemUnreliable) {
+                    noteParts.add("تفريغ غير موثوق (تطابق=0، صوت=${voicedMs}ms)؛ طُلب إعادة المحاولة")
+                }
                 if (devEffective.isBlank()) {
                     noteParts.add("محرّك الجهاز لم يُرجع نصًا من الملف المسجَّل")
                 } else if (usedPartialInBoth && !useGemini) {
@@ -297,7 +432,11 @@ class ReadingCoordinator(
                 if (!dev.errorMessage.isNullOrBlank()) noteParts.add("الجهاز: ${dev.errorMessage}")
                 if (!gem.errorMessage.isNullOrBlank()) noteParts.add("Gemini: ${gem.errorMessage}")
                 val err = if (ArabicTextUtils.normalizeForReading(primary).isBlank()) {
-                    gem.errorMessage ?: dev.errorMessage ?: "لم أسمعك جيدًا، أعِد المحاولة"
+                    if (gemUnreliable) {
+                        SILENCE_RETRY_MESSAGE_AR
+                    } else {
+                        gem.errorMessage ?: dev.errorMessage ?: SILENCE_RETRY_MESSAGE_AR
+                    }
                 } else null
 
                 ReadingCaptureResult(
@@ -367,5 +506,9 @@ class ReadingCoordinator(
         activeWavFile = null
         activeLiveSession?.cancel()
         activeLiveSession = null
+    }
+
+    companion object {
+        const val SILENCE_RETRY_MESSAGE_AR = "لم أسمعك جيدًا، أعِد المحاولة"
     }
 }

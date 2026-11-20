@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiProvider
 import com.example.data.ai.GeminiDiagnosticError
 import com.example.data.ai.GeminiFullDiagnosticsReport
+import com.example.data.ai.GeminiTtsQuotaState
 import com.example.data.ai.ResolvedModelUsage
 import com.example.data.local.AppRepository
 import com.example.data.local.db.ReadingAttemptLogEntity
@@ -19,6 +20,7 @@ import com.example.data.speech.DeviceListener
 import com.example.data.speech.TtsDiagnostics
 import com.example.data.speech.TtsEngine
 import com.example.data.speech.WavRecorder
+import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.WordResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +39,7 @@ data class LabDiagnosticsUi(
     val aiEnabledSummary: String = "—",
     val configuredModelsSummary: String = "—",
     val actualModelsSummary: String? = null,
+    val ttsQuotaNoteAr: String? = null,
     val lastGeminiErrorSummary: String = "لا يوجد خطأ مسجّل"
 )
 
@@ -82,16 +85,18 @@ class LabViewModel(
         val settings: AppSettings,
         val ttsDiag: TtsDiagnostics,
         val lastErr: GeminiDiagnosticError?,
-        val resolvedModels: Map<String, ResolvedModelUsage>
+        val resolvedModels: Map<String, ResolvedModelUsage>,
+        val ttsQuota: GeminiTtsQuotaState
     )
 
     private val diagInputsFlow = combine(
         settingsDataStore.settingsFlow,
         ttsEngine.diagnostics,
         aiProvider.lastError,
-        aiProvider.resolvedModels
-    ) { settings, ttsDiag, lastErr, resolved ->
-        DiagInputs(settings, ttsDiag, lastErr, resolved)
+        aiProvider.resolvedModels,
+        aiProvider.ttsQuotaState
+    ) { settings, ttsDiag, lastErr, resolved, ttsQuota ->
+        DiagInputs(settings, ttsDiag, lastErr, resolved, ttsQuota)
     }
 
     val uiState: StateFlow<LabUiState> = combine(
@@ -107,7 +112,8 @@ class LabViewModel(
                 ttsDiag = inputs.ttsDiag,
                 lastErr = inputs.lastErr,
                 rows = rows,
-                resolvedModels = inputs.resolvedModels
+                resolvedModels = inputs.resolvedModels,
+                ttsQuotaState = inputs.ttsQuota
             ),
             attempts = rows.map { it.toUi() },
             playingFileName = playing,
@@ -204,7 +210,8 @@ class LabViewModel(
             ttsDiag: TtsDiagnostics,
             lastErr: GeminiDiagnosticError?,
             rows: List<ReadingAttemptLogEntity>,
-            resolvedModels: Map<String, ResolvedModelUsage> = emptyMap()
+            resolvedModels: Map<String, ResolvedModelUsage> = emptyMap(),
+            ttsQuotaState: GeminiTtsQuotaState = GeminiTtsQuotaState()
         ): LabDiagnosticsUi {
             val forceOnline = DeviceListener.isForceOnlineRecognition
             val persistedUnsupported = settings.offlineArabicUnsupported
@@ -225,16 +232,16 @@ class LabViewModel(
 
             val m = settings.modelsConfig
             val modelsSummary =
-                "تفريغ=${m.transcriptionModel} | معلّم=${m.coachModel} | رؤية=${m.visionModel} | صور=${m.imageModel} | صوت=${m.ttsModel} (${m.ttsVoice})"
+                "تفريغ=${GeminiModelsConfig.displayModelLabel(m.transcriptionModel)} | معلّم=${GeminiModelsConfig.displayModelLabel(m.coachModel)} | رؤية=${GeminiModelsConfig.displayModelLabel(m.visionModel)} | صور=${m.imageModel} | صوت=${m.ttsModel} (${m.ttsVoice})"
 
             val actualModelsSummary = if (resolvedModels.isEmpty()) {
                 null
             } else {
                 resolvedModels.values.joinToString(" | ") { u ->
-                    if (u.didFallback) {
-                        "${u.roleLabelAr}=${u.actualModel} (بديل عن ${u.configuredModel})"
-                    } else {
-                        "${u.roleLabelAr}=${u.actualModel}"
+                    when {
+                        u.didFallback -> "${u.roleLabelAr}=${u.actualModel} (بديل عن ${u.configuredModel})"
+                        GeminiModelsConfig.isAutoFastFlash(u.configuredModel) -> "${u.roleLabelAr}=${u.actualModel} (تلقائي)"
+                        else -> "${u.roleLabelAr}=${u.actualModel}"
                     }
                 }
             }
@@ -256,6 +263,7 @@ class LabViewModel(
                 aiEnabledSummary = aiSummary,
                 configuredModelsSummary = modelsSummary,
                 actualModelsSummary = actualModelsSummary,
+                ttsQuotaNoteAr = ttsQuotaState.activeNoteAr(),
                 lastGeminiErrorSummary = lastErrorSummary
             )
         }

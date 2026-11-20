@@ -51,9 +51,22 @@ data class ResolvedModelUsage(
     val roleLabelAr: String,
     val configuredModel: String,
     val actualModel: String,
-    val didFallback: Boolean = GeminiRequestBuilder.cleanModelId(configuredModel) !=
+    val didFallback: Boolean = !GeminiModelsConfig.isAutoFastFlash(configuredModel) &&
+        GeminiRequestBuilder.cleanModelId(configuredModel) !=
         GeminiRequestBuilder.cleanModelId(actualModel)
 )
+
+data class GeminiTtsQuotaState(
+    val isQuotaExhausted: Boolean = false,
+    val exhaustedUntilMs: Long = 0L,
+    val noteAr: String? = null
+) {
+    fun isActive(nowMs: Long = System.currentTimeMillis()): Boolean =
+        isQuotaExhausted && nowMs < exhaustedUntilMs
+
+    fun activeNoteAr(nowMs: Long = System.currentTimeMillis()): String? =
+        if (isActive(nowMs)) noteAr else null
+}
 
 data class GeminiDiagStepResult(
     val stepNumber: Int,
@@ -82,6 +95,13 @@ interface AiProvider {
 
     val resolvedModels: StateFlow<Map<String, ResolvedModelUsage>>
         get() = MutableStateFlow(emptyMap())
+
+    val ttsQuotaState: StateFlow<GeminiTtsQuotaState>
+        get() = MutableStateFlow(GeminiTtsQuotaState())
+
+    fun isGeminiTtsInCooldown(): Boolean = ttsQuotaState.value.isActive()
+
+    fun resetTtsQuotaCooldown() {}
 
     suspend fun transcribeAudio(wavFile: File, modelId: String): Result<String>
     suspend fun generateCoachFeedback(mistakesSummary: String, modelId: String): Result<String>

@@ -54,6 +54,7 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
         val MODEL_IMAGE = stringPreferencesKey("model_image")
         val MODEL_TTS = stringPreferencesKey("model_tts")
         val TTS_VOICE = stringPreferencesKey("tts_voice")
+        val MODELS_EXPLICIT_VERSION = intPreferencesKey("models_explicit_version")
         val DAILY_GOAL_MINUTES = intPreferencesKey("daily_goal_minutes")
         val PRACTICE_DAYS_CSV = stringPreferencesKey("practice_days_csv")
         val REMINDER_ENABLED = booleanPreferencesKey("reminder_enabled")
@@ -78,6 +79,20 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
             MasteryConfig.DAILY_GOAL_MINUTES
         }
 
+        val explicitModelsVersion = prefs[Keys.MODELS_EXPLICIT_VERSION] ?: 0
+        fun resolveTextRoleModel(stored: String?, fallback: String): String {
+            val trimmed = stored?.trim().orEmpty()
+            if (trimmed.isEmpty()) return fallback
+            // For users upgrading from older installs who never explicitly chose gemini-4-hydrogen
+            // in the new settings UI, migrate the old default automatically to fast flash auto.
+            if (explicitModelsVersion < CURRENT_MODELS_EXPLICIT_VERSION &&
+                trimmed.equals(GeminiModelsConfig.LEGACY_DEFAULT_TEXT_MODEL, ignoreCase = true)
+            ) {
+                return fallback
+            }
+            return trimmed
+        }
+
         AppSettings(
             aiEnabled = if (hasKey) (prefs[Keys.AI_ENABLED] ?: true) else false,
             hasApiKey = hasKey,
@@ -89,12 +104,18 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
                 .coerceIn(MasteryConfig.MIN_TEXT_SIZE_SP, MasteryConfig.MAX_TEXT_SIZE_SP),
             isPinSet = !prefs[Keys.PARENT_PIN_HASH].isNullOrBlank(),
             modelsConfig = GeminiModelsConfig(
-                transcriptionModel = prefs[Keys.MODEL_TRANSCRIPTION]?.takeIf { it.isNotBlank() }
-                    ?: defaults.transcriptionModel,
-                coachModel = prefs[Keys.MODEL_COACH]?.takeIf { it.isNotBlank() }
-                    ?: defaults.coachModel,
-                visionModel = prefs[Keys.MODEL_VISION]?.takeIf { it.isNotBlank() }
-                    ?: defaults.visionModel,
+                transcriptionModel = resolveTextRoleModel(
+                    prefs[Keys.MODEL_TRANSCRIPTION],
+                    defaults.transcriptionModel
+                ),
+                coachModel = resolveTextRoleModel(
+                    prefs[Keys.MODEL_COACH],
+                    defaults.coachModel
+                ),
+                visionModel = resolveTextRoleModel(
+                    prefs[Keys.MODEL_VISION],
+                    defaults.visionModel
+                ),
                 imageModel = prefs[Keys.MODEL_IMAGE]?.takeIf { it.isNotBlank() }
                     ?: defaults.imageModel,
                 ttsModel = prefs[Keys.MODEL_TTS]?.takeIf { it.isNotBlank() }
@@ -186,6 +207,7 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
             prefs[Keys.MODEL_IMAGE] = config.imageModel.trim().ifBlank { defaults.imageModel }
             prefs[Keys.MODEL_TTS] = config.ttsModel.trim().ifBlank { defaults.ttsModel }
             prefs[Keys.TTS_VOICE] = config.ttsVoice.trim().ifBlank { defaults.ttsVoice }
+            prefs[Keys.MODELS_EXPLICIT_VERSION] = CURRENT_MODELS_EXPLICIT_VERSION
         }
     }
 
@@ -235,5 +257,9 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
             prefs[Keys.REMINDER_HOUR] = hour.coerceIn(0, 23)
             prefs[Keys.REMINDER_MINUTE] = minute.coerceIn(0, 59)
         }
+    }
+
+    companion object {
+        const val CURRENT_MODELS_EXPLICIT_VERSION = 2
     }
 }

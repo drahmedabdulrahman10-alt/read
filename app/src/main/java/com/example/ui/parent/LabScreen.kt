@@ -382,6 +382,23 @@ private fun LabDiagnosticsCard(
                     value = diagnostics.actualModelsSummary
                 )
             }
+            if (!diagnostics.ttsQuotaNoteAr.isNullOrBlank()) {
+                Surface(
+                    color = CalmAmberContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, CalmAmber.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("lab_tts_quota_note")
+                ) {
+                    Text(
+                        text = diagnostics.ttsQuotaNoteAr,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DeepNavy,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
             DiagnosticRow(label = "آخر خطأ Gemini والزمن", value = diagnostics.lastGeminiErrorSummary)
 
             if (geminiDiagReport != null && geminiDiagReport.steps.isNotEmpty()) {

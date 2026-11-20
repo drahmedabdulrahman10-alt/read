@@ -2,11 +2,13 @@ package com.example.data.ai
 
 import com.example.data.speech.AudioPlayer
 import com.example.domain.model.GeminiModelsConfig
+import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -56,14 +58,25 @@ class GeminiRequestBuilderTest {
     }
 
     @Test
-    fun `default model config uses current Gemini model IDs and calm voice`() {
+    fun `default model config uses auto fast flash for text roles and keeps TTS and image defaults`() {
         val defaults = GeminiModelsConfig()
-        assertEquals("gemini-4-hydrogen", defaults.transcriptionModel)
-        assertEquals("gemini-4-hydrogen", defaults.coachModel)
-        assertEquals("gemini-4-hydrogen", defaults.visionModel)
+        assertEquals(GeminiModelsConfig.AUTO_FAST_FLASH, defaults.transcriptionModel)
+        assertEquals(GeminiModelsConfig.AUTO_FAST_FLASH, defaults.coachModel)
+        assertEquals(GeminiModelsConfig.AUTO_FAST_FLASH, defaults.visionModel)
+        assertTrue(GeminiModelsConfig.isAutoFastFlash(defaults.transcriptionModel))
+        assertTrue(GeminiModelsConfig.isAutoFastFlash(defaults.coachModel))
+        assertFalse(GeminiModelsConfig.isAutoFastFlash("gemini-4-hydrogen"))
         assertEquals("gemini-nano-banana-2.1", defaults.imageModel)
         assertEquals("gemini-3.8-flash-tts", defaults.ttsModel)
         assertEquals("Vindemiatrix", defaults.ttsVoice)
+    }
+
+    @Test
+    fun `transcription prompt instructs empty output on silence and forbids inventing words`() {
+        val prompt = GeminiRequestBuilder.TRANSCRIPTION_PROMPT.lowercase()
+        assertTrue(prompt.contains("empty"))
+        assertTrue(prompt.contains("never invent"))
+        assertTrue(GeminiRequestBuilder.DIAG_SILENT_WAV_PROMPT.lowercase().contains("never invent"))
     }
 
     @Test
@@ -420,5 +433,244 @@ class GeminiRequestBuilderTest {
         val longBody = "x".repeat(450)
         val truncated = GeminiRequestBuilder.sanitizeForDiagLog(longBody)
         assertTrue(truncated.length <= 301)
+
+        // Step-1 flash models formatting lists only models containing "flash" in one comma-separated line
+        val flashCsv = GeminiRequestBuilder.formatFlashModelsForDiag(catalog)
+        assertTrue(flashCsv.contains("gemini-2.5-flash"))
+        assertTrue(flashCsv.contains("gemini-2.0-flash"))
+        assertTrue(flashCsv.contains("gemini-2.5-flash-lite"))
+        assertFalse(flashCsv.contains("gemini-2.5-pro"))
+        assertFalse(flashCsv.contains("text-embedding-004"))
+        assertFalse(flashCsv.contains("\n"))
+    }
+
+    @Test
+    fun `auto fast flash prefers newest stable non-lite flash over preview and lite and never returns auto when catalog empty`() {
+        val catalog = listOf(
+            GeminiModelInfo("gemini-4-hydrogen", setOf("generateContent")),
+            GeminiModelInfo("gemini-3-flash-preview", setOf("generateContent")),
+            GeminiModelInfo("gemini-2.5-flash-lite", setOf("generateContent")),
+            GeminiModelInfo("gemini-2.5-flash", setOf("generateContent")),
+            GeminiModelInfo("gemini-2.0-flash", setOf("generateContent")),
+            GeminiModelInfo("gemini-2.5-flash-preview-tts", setOf("generateContent")),
+            GeminiModelInfo("gemini-2.5-flash-image", setOf("generateContent")),
+            GeminiModelInfo("gemini-2.5-flash-live", setOf("bidiGenerateContent"))
+        )
+
+        val autoSelected = GeminiRequestBuilder.selectBestModelForCapability(
+            configuredModel = GeminiModelsConfig.AUTO_FAST_FLASH,
+            availableModels = catalog,
+            capability = GeminiCapability.AUDIO_TRANSCRIPTION
+        )
+        assertEquals("gemini-2.5-flash", autoSelected)
+
+        // Explicit parent choice of gemini-4-hydrogen is preserved when in catalog and not excluded
+        val explicitSelected = GeminiRequestBuilder.selectBestModelForCapability(
+            configuredModel = "gemini-4-hydrogen",
+            availableModels = catalog,
+            capability = GeminiCapability.AUDIO_TRANSCRIPTION
+        )
+        assertEquals("gemini-4-hydrogen", explicitSelected)
+
+        // Empty catalog with "auto" falls back to concrete static flash model, never "auto"
+        val emptyCatalogSelected = GeminiRequestBuilder.selectBestModelForCapability(
+            configuredModel = GeminiModelsConfig.AUTO_FAST_FLASH,
+            availableModels = emptyList(),
+            capability = GeminiCapability.TEXT
+        )
+        assertNotEquals(GeminiModelsConfig.AUTO_FAST_FLASH, emptyCatalogSelected)
+        assertTrue(emptyCatalogSelected.contains("flash"))
+    }
+
+    @Test
+    fun `fast fallback retries once on 503 UNAVAILABLE 429 500 and timeout within overall budget and remembers busy model for 10 minutes`() = runTest {
+        val catalog = listOf(
+            GeminiModelInfo("gemini-4-hydrogen", setOf("generateContent")),
+            GeminiModelInfo("gemini-2.5-flash", setOf("generateContent")),
+            GeminiModelInfo("gemini-2.0-flash", setOf("generateContent")),
+            GeminiModelInfo("gemini-2.5-flash-lite", setOf("generateContent")),
+            GeminiModelInfo("gemini-3.8-flash-tts", setOf("generateContent"))
+        )
+
+        fun httpFail(model: String, code: String, latencyMs: Long = 500L): Result<String> =
+            Result.failure(
+                GeminiCallException(
+                    GeminiDiagnosticError(
+                        operation = "transcribe",
+                        modelId = model,
+                        code = code,
+                        latencyMs = latencyMs,
+                        messageAr = "err"
+                    )
+                )
+            )
+
+        // 1) HTTP 503 UNAVAILABLE -> retries ONCE with best fast flash, marks model busy for 10 min
+        var nowMs = 1_000_000L
+        val logs503 = mutableListOf<String>()
+        val coord503 = GeminiFallbackCoordinator(clockMs = { nowMs }, onDiagLog = { logs503.add(it) })
+        val called503 = mutableListOf<Pair<String, Long>>()
+
+        val res503 = coord503.executeWithFastFallback(
+            configuredModel = "gemini-4-hydrogen",
+            availableModels = catalog,
+            capability = GeminiCapability.AUDIO_TRANSCRIPTION,
+            operation = "transcribe",
+            overallTimeoutMs = GeminiProvider.TIMEOUT_TRANSCRIPTION_MS,
+            firstAttemptBudgetMs = GeminiProvider.FIRST_ATTEMPT_TIMEOUT_TRANSCRIPTION_MS
+        ) { model, timeoutMs ->
+            called503.add(model to timeoutMs)
+            nowMs += 4_000L
+            if (model == "gemini-4-hydrogen") {
+                httpFail(model, "HTTP 503 (UNAVAILABLE)", 4_000L)
+            } else {
+                Result.success("مرحبا")
+            }
+        }
+
+        assertTrue(res503.result.isSuccess)
+        assertEquals("gemini-2.5-flash", res503.actualModelId)
+        assertEquals(2, res503.attempts)
+        assertEquals(listOf("gemini-4-hydrogen" to 12_000L, "gemini-2.5-flash" to 41_000L), called503)
+        assertTrue(coord503.isModelBusy("gemini-4-hydrogen"))
+        assertTrue(logs503.any { it.contains("SWITCH") && it.contains("http_503") })
+
+        // Within 10-minute busy window -> starts directly with fallback without calling gemini-4-hydrogen
+        nowMs += 5 * 60 * 1000L
+        val calledDuringBusy = mutableListOf<String>()
+        val resDuringBusy = coord503.executeWithFastFallback(
+            configuredModel = "gemini-4-hydrogen",
+            availableModels = catalog,
+            capability = GeminiCapability.AUDIO_TRANSCRIPTION,
+            operation = "transcribe",
+            overallTimeoutMs = GeminiProvider.TIMEOUT_TRANSCRIPTION_MS,
+            firstAttemptBudgetMs = GeminiProvider.FIRST_ATTEMPT_TIMEOUT_TRANSCRIPTION_MS
+        ) { model, _ ->
+            calledDuringBusy.add(model)
+            Result.success("أهلا")
+        }
+        assertTrue(resDuringBusy.result.isSuccess)
+        assertEquals(listOf("gemini-2.5-flash"), calledDuringBusy)
+        assertEquals(1, resDuringBusy.attempts)
+        assertTrue(logs503.any { it.contains("busy_memory") })
+
+        // After 10-minute busy window expires -> tries gemini-4-hydrogen again
+        nowMs += 6 * 60 * 1000L
+        assertFalse(coord503.isModelBusy("gemini-4-hydrogen"))
+        val calledAfterExpiry = mutableListOf<String>()
+        coord503.executeWithFastFallback(
+            configuredModel = "gemini-4-hydrogen",
+            availableModels = catalog,
+            capability = GeminiCapability.AUDIO_TRANSCRIPTION,
+            operation = "transcribe",
+            overallTimeoutMs = GeminiProvider.TIMEOUT_TRANSCRIPTION_MS,
+            firstAttemptBudgetMs = GeminiProvider.FIRST_ATTEMPT_TIMEOUT_TRANSCRIPTION_MS
+        ) { model, _ ->
+            calledAfterExpiry.add(model)
+            Result.success("عاد للعمل")
+        }
+        assertEquals(listOf("gemini-4-hydrogen"), calledAfterExpiry)
+
+        // 2) HTTP 429 and HTTP 500 on text -> retries ONCE with best fast flash
+        for (statusCode in listOf("HTTP 429 (RESOURCE_EXHAUSTED)", "HTTP 500 (INTERNAL)")) {
+            var clk = 5_000_000L
+            val coord = GeminiFallbackCoordinator(clockMs = { clk })
+            val calls = mutableListOf<String>()
+            val r = coord.executeWithFastFallback(
+                configuredModel = "gemini-4-hydrogen",
+                availableModels = catalog,
+                capability = GeminiCapability.TEXT,
+                operation = "teacher_note",
+                overallTimeoutMs = GeminiProvider.TIMEOUT_TEACHER_NOTE_MS,
+                firstAttemptBudgetMs = GeminiProvider.FIRST_ATTEMPT_TIMEOUT_TEACHER_NOTE_MS
+            ) { model, _ ->
+                calls.add(model)
+                clk += 2_000L
+                if (calls.size == 1) httpFail(model, statusCode, 2_000L) else Result.success("ممتاز")
+            }
+            assertTrue("Expected fallback success for $statusCode", r.result.isSuccess)
+            assertEquals(listOf("gemini-4-hydrogen", "gemini-2.5-flash"), calls)
+            assertEquals(2, r.attempts)
+        }
+
+        // 3) First-attempt timeout -> cancels at 10s teacher-note budget, retries ONCE within 30s overall, marks busy
+        var timeoutClk = 9_000_000L
+        val coordTimeout = GeminiFallbackCoordinator(clockMs = { timeoutClk })
+        val timeoutCalls = mutableListOf<Pair<String, Long>>()
+        val resTimeout = coordTimeout.executeWithFastFallback(
+            configuredModel = "gemini-4-hydrogen",
+            availableModels = catalog,
+            capability = GeminiCapability.TEXT,
+            operation = "teacher_note",
+            overallTimeoutMs = GeminiProvider.TIMEOUT_TEACHER_NOTE_MS,
+            firstAttemptBudgetMs = GeminiProvider.FIRST_ATTEMPT_TIMEOUT_TEACHER_NOTE_MS
+        ) { model, budgetMs ->
+            timeoutCalls.add(model to budgetMs)
+            if (timeoutCalls.size == 1) {
+                timeoutClk += budgetMs
+                httpFail(model, "timeout", budgetMs)
+            } else {
+                timeoutClk += 1_500L
+                Result.success("أحسنت")
+            }
+        }
+        assertTrue(resTimeout.result.isSuccess)
+        assertEquals("gemini-2.5-flash", resTimeout.actualModelId)
+        assertEquals(listOf("gemini-4-hydrogen" to 10_000L, "gemini-2.5-flash" to 20_000L), timeoutCalls)
+        assertTrue(coordTimeout.isModelBusy("gemini-4-hydrogen"))
+
+        // 4) Never retries more than ONCE even if fallback also fails
+        var failBothClk = 12_000_000L
+        val coordFailBoth = GeminiFallbackCoordinator(clockMs = { failBothClk })
+        val failCalls = mutableListOf<String>()
+        val resFailBoth = coordFailBoth.executeWithFastFallback(
+            configuredModel = "gemini-4-hydrogen",
+            availableModels = catalog,
+            capability = GeminiCapability.TEXT,
+            operation = "teacher_note",
+            overallTimeoutMs = GeminiProvider.TIMEOUT_TEACHER_NOTE_MS,
+            firstAttemptBudgetMs = GeminiProvider.FIRST_ATTEMPT_TIMEOUT_TEACHER_NOTE_MS
+        ) { model, _ ->
+            failCalls.add(model)
+            failBothClk += 1_000L
+            httpFail(model, "HTTP 503 (UNAVAILABLE)", 1_000L)
+        }
+        assertTrue(resFailBoth.result.isFailure)
+        assertEquals(2, resFailBoth.attempts)
+        assertEquals(listOf("gemini-4-hydrogen", "gemini-2.5-flash"), failCalls)
+    }
+
+    @Test
+    fun `tts 429 arms 1-hour cooldown with Arabic parent note and clears on expiry or reset`() {
+        var nowMs = 50_000_000L
+        val logs = mutableListOf<String>()
+        val coord = GeminiFallbackCoordinator(clockMs = { nowMs }, onDiagLog = { logs.add(it) })
+
+        assertFalse(coord.isTtsInCooldown())
+        assertNull(coord.ttsQuotaState.value.activeNoteAr(nowMs))
+
+        coord.markTtsQuotaExhausted("word_tts", "gemini-3.8-flash-tts")
+        assertTrue(coord.isTtsInCooldown())
+        val note = coord.ttsQuotaState.value.activeNoteAr(nowMs)
+        assertNotNull(note)
+        assertTrue(note!!.contains("429"))
+        assertTrue(note.contains("الفوترة") || note.contains("Billing"))
+        assertTrue(note.contains("التسجيلات المدمجة"))
+        assertTrue(logs.any { it.contains("TTS_QUOTA_429") })
+
+        // Still in cooldown at 59 minutes
+        nowMs += 59 * 60 * 1000L
+        assertTrue(coord.isTtsInCooldown())
+
+        // Expires after 1 hour
+        nowMs += 2 * 60 * 1000L
+        assertFalse(coord.isTtsInCooldown())
+        assertNull(coord.ttsQuotaState.value.activeNoteAr(nowMs))
+
+        // Reset clears immediately
+        coord.markTtsQuotaExhausted("sentence_tts", "gemini-3.8-flash-tts")
+        assertTrue(coord.isTtsInCooldown())
+        coord.resetTtsQuotaCooldown()
+        assertFalse(coord.isTtsInCooldown())
     }
 }

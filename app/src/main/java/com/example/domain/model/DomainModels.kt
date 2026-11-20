@@ -63,13 +63,31 @@ enum class PracticeSessionType {
 
 @JsonClass(generateAdapter = true)
 data class GeminiModelsConfig(
-    val transcriptionModel: String = "gemini-4-hydrogen",
-    val coachModel: String = "gemini-4-hydrogen",
-    val visionModel: String = "gemini-4-hydrogen",
+    val transcriptionModel: String = AUTO_FAST_FLASH,
+    val coachModel: String = AUTO_FAST_FLASH,
+    val visionModel: String = AUTO_FAST_FLASH,
     val imageModel: String = "gemini-nano-banana-2.1",
     val ttsModel: String = "gemini-3.8-flash-tts",
     val ttsVoice: String = "Vindemiatrix"
-)
+) {
+    companion object {
+        const val AUTO_FAST_FLASH = "auto"
+        const val LEGACY_DEFAULT_TEXT_MODEL = "gemini-4-hydrogen"
+
+        fun isAutoFastFlash(modelId: String?): Boolean {
+            val clean = modelId?.trim()?.lowercase().orEmpty()
+            return clean.isEmpty() || clean == AUTO_FAST_FLASH || clean == "auto-flash"
+        }
+
+        fun displayModelLabel(modelId: String): String {
+            return if (isAutoFastFlash(modelId)) {
+                "تلقائي (أسرع Flash)"
+            } else {
+                modelId.trim()
+            }
+        }
+    }
+}
 
 enum class SpeechEngineMode(val labelAr: String) {
     DEVICE("الجهاز"),

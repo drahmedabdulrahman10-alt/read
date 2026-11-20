@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiProvider
 import com.example.data.ai.GeminiRequestBuilder
+import com.example.data.ai.GeminiTtsQuotaState
 import com.example.data.ai.ModelConnectionResult
 import com.example.data.ai.ResolvedModelUsage
 import com.example.data.local.AppRepository
@@ -56,6 +57,7 @@ data class ParentUiState(
     val isTestingConnection: Boolean = false,
     val connectionTestResults: List<ModelConnectionResult> = emptyList(),
     val resolvedModels: List<ResolvedModelUsage> = emptyList(),
+    val ttsQuotaNoteAr: String? = null,
     val isLoadingSmartSummary: Boolean = false,
     val smartSummaryText: String? = null,
     val smartSummaryError: String? = null
@@ -99,10 +101,10 @@ class ParentViewModel(
         connectionTestState,
         smartSummaryState,
         aiProvider.resolvedModels,
-        repository.observeLast7DaysPractice(),
-        notificationPermissionDenied
-    ) { connTest, smartSummary, resolved, days7, notifDenied ->
-        AuxBundle(connTest, smartSummary, resolved, days7, notifDenied)
+        aiProvider.ttsQuotaState,
+        combine(repository.observeLast7DaysPractice(), notificationPermissionDenied) { d, n -> d to n }
+    ) { connTest, smartSummary, resolved, ttsQuota, (days7, notifDenied) ->
+        AuxBundle(connTest, smartSummary, resolved, ttsQuota, days7, notifDenied)
     }
 
     val uiState: StateFlow<ParentUiState> = combine(
@@ -154,6 +156,7 @@ class ParentViewModel(
             isTestingConnection = connTest.isTesting,
             connectionTestResults = connTest.results,
             resolvedModels = resolvedMap.values.toList(),
+            ttsQuotaNoteAr = aux.ttsQuota.activeNoteAr(),
             isLoadingSmartSummary = smartSummary.isLoading,
             smartSummaryText = smartSummary.summaryText,
             smartSummaryError = smartSummary.errorAr
@@ -205,6 +208,7 @@ class ParentViewModel(
     fun saveApiKey(rawKey: String) {
         viewModelScope.launch {
             settingsDataStore.setApiKey(rawKey)
+            aiProvider.resetTtsQuotaCooldown()
             connectionTestState.value = ConnectionTestBundle()
             statusMessage.value = if (rawKey.isBlank()) {
                 "تم مسح مفتاح Gemini وإيقاف الذكاء الاصطناعي."
@@ -224,6 +228,7 @@ class ParentViewModel(
             val trimmed = rawKeyInput.trim()
             if (trimmed.isNotEmpty()) {
                 settingsDataStore.setApiKey(trimmed)
+                aiProvider.resetTtsQuotaCooldown()
             }
             val results = runConnectionProbesSafely(config)
             connectionTestState.value = ConnectionTestBundle(isTesting = false, results = results)
@@ -434,6 +439,7 @@ class ParentViewModel(
         val connTest: ConnectionTestBundle,
         val smartSummary: SmartSummaryBundle,
         val resolvedMap: Map<String, ResolvedModelUsage>,
+        val ttsQuota: GeminiTtsQuotaState,
         val last7Days: List<DayPracticeUi>,
         val notifDenied: Boolean
     )
