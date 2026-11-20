@@ -11,7 +11,8 @@ data class TextProgressEntity(
     val bestAccuracy: Float = 0f,
     val bestWcpm: Float = 0f,
     val questionsAnswered: Int = 0,
-    val passedDictationModesCsv: String = ""
+    val passedDictationModesCsv: String = "",
+    @ColumnInfo(defaultValue = "") val completedRoundsCsv: String = ""
 )
 
 @Entity(tableName = "reading_attempt_logs")
@@ -73,5 +74,6 @@ data class DailyPracticeEntity(
     val secondsPractised: Int = 0,
     @ColumnInfo(defaultValue = "0") val readingSeconds: Int = 0,
     @ColumnInfo(defaultValue = "0") val dictationSeconds: Int = 0,
-    @ColumnInfo(defaultValue = "0") val lastUpdatedMillis: Long = 0L
+    @ColumnInfo(defaultValue = "0") val lastUpdatedMillis: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val roundsCompleted: Int = 0
 )

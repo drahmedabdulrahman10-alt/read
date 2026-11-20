@@ -426,14 +426,156 @@ fun Modifier.observePracticeTouchActivity(
 }
 
 @Composable
+fun MovementBreakScreen(
+    secondsTotal: Int = com.example.domain.model.MasteryConfig.MOVEMENT_BREAK_SECONDS,
+    onDoneOrSkip: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var secondsLeft by remember(secondsTotal) { mutableStateOf(secondsTotal.coerceAtLeast(1)) }
+
+    LaunchedEffect(secondsTotal) {
+        while (secondsLeft > 0) {
+            delay(1_000L)
+            secondsLeft -= 1
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(com.example.ui.theme.WarmOffWhite)
+            .padding(24.dp)
+            .testTag("movement_break_screen"),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = com.example.ui.theme.WarmSurface),
+            border = BorderStroke(1.dp, WarmBorder)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                Text(
+                    text = "استراحة قصيرة",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MutedNavy
+                )
+                Text(
+                    text = "قف وتمدّد، أو اشرب ماءً",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = DeepNavy,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Surface(
+                    color = LearnerBlueContainer,
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Text(
+                        text = if (secondsLeft > 0) "$secondsLeft ثانية" else "انتهت الاستراحة",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = LearnerBlue,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .padding(horizontal = 24.dp, vertical = 12.dp)
+                            .testTag("movement_break_countdown")
+                    )
+                }
+                Button(
+                    onClick = onDoneOrSkip,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("movement_break_skip_button")
+                ) {
+                    Text(
+                        text = if (secondsLeft > 0) "تخطّي" else "متابعة",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DailySoftCapScreen(
+    todayRounds: Int,
+    onGoHome: () -> Unit,
+    onContinueAnyway: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(com.example.ui.theme.WarmOffWhite)
+            .padding(24.dp)
+            .testTag("daily_soft_cap_screen"),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = com.example.ui.theme.WarmSurface),
+            border = BorderStroke(1.dp, CalmGreen.copy(alpha = 0.45f))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = "أحسنت! يكفي اليوم، نكمل غدًا",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = CalmGreen,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "أنجزتَ $todayRounds جولات اليوم. التوقّف وأنت مرتاح يساعد دماغك على التثبيت.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = DeepNavy,
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    onClick = onGoHome,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("soft_cap_home_button")
+                ) {
+                    Text("العودة للرئيسية", style = MaterialTheme.typography.titleMedium)
+                }
+                TextButton(
+                    onClick = onContinueAnyway,
+                    modifier = Modifier.testTag("soft_cap_continue_link")
+                ) {
+                    Text(
+                        text = "أريد المتابعة لجولة إضافية",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MutedNavy
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun Last7DaysGoalBarChart(
     days: List<DayPracticeUi>,
-    goalMinutes: Int,
+    goalRounds: Int,
     practiceDays: Set<PracticeDay>,
     modifier: Modifier = Modifier
 ) {
-    val effectiveGoal = goalMinutes.coerceAtLeast(1)
-    val metCount = days.count { it.minutes.roundToInt() >= effectiveGoal }
+    val effectiveGoal = goalRounds.coerceAtLeast(1)
+    val metCount = days.count { it.rounds >= effectiveGoal }
 
     Card(
         modifier = modifier
@@ -453,12 +595,12 @@ fun Last7DaysGoalBarChart(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "دقائق التدريب مقابل الهدف (آخر 7 أيام)",
+                        text = "جولات التدريب مقابل الهدف (آخر 7 أيام)",
                         style = MaterialTheme.typography.titleMedium,
                         color = DeepNavy
                     )
                     Text(
-                        text = "الهدف اليومي: $effectiveGoal دقيقة · تحقّق في $metCount من ${days.size.coerceAtLeast(7)} أيام",
+                        text = "الهدف اليومي: $effectiveGoal جولات · تحقّق في $metCount من ${days.size.coerceAtLeast(7)} أيام",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MutedNavy
                     )
@@ -473,7 +615,7 @@ fun Last7DaysGoalBarChart(
                     modifier = Modifier.padding(vertical = 8.dp)
                 )
             } else {
-                val maxObserved = days.maxOfOrNull { it.minutes } ?: 0f
+                val maxObserved = days.maxOfOrNull { it.rounds.toFloat() } ?: 0f
                 val ceiling = maxOf(effectiveGoal * 1.25f, maxObserved, 1f)
                 val goalRatio = (effectiveGoal / ceiling).coerceIn(0f, 1f)
 
@@ -485,13 +627,13 @@ fun Last7DaysGoalBarChart(
                     verticalAlignment = Alignment.Bottom
                 ) {
                     days.forEach { day ->
-                        val minsInt = day.minutes.roundToInt()
-                        val metGoal = minsInt >= effectiveGoal
+                        val roundsInt = day.rounds
+                        val metGoal = roundsInt >= effectiveGoal
                         val isScheduledDay = day.dayOfWeek in practiceDays
-                        val ratio = (day.minutes / ceiling).coerceIn(0f, 1f)
+                        val ratio = (roundsInt.toFloat() / ceiling).coerceIn(0f, 1f)
                         val barColor = when {
                             metGoal -> CalmGreen
-                            day.minutes > 0f -> LearnerBlue
+                            roundsInt > 0 -> LearnerBlue
                             else -> WarmBorder
                         }
 
@@ -503,7 +645,7 @@ fun Last7DaysGoalBarChart(
                             verticalArrangement = Arrangement.Bottom
                         ) {
                             Text(
-                                text = "$minsInt/$effectiveGoal",
+                                text = "$roundsInt/$effectiveGoal",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (metGoal) CalmGreen else DeepNavy,
                                 fontWeight = if (metGoal) FontWeight.Bold else FontWeight.Medium,
@@ -523,7 +665,7 @@ fun Last7DaysGoalBarChart(
                                     cornerRadius = CornerRadius(12f, 12f)
                                 )
                                 val barHeight = (size.height * ratio).coerceAtLeast(
-                                    if (day.minutes > 0f) 8f else 0f
+                                    if (roundsInt > 0) 8f else 0f
                                 )
                                 if (barHeight > 0f) {
                                     drawRoundRect(
@@ -573,7 +715,7 @@ fun Last7DaysGoalBarChart(
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
-                            text = "الأخضر: تحقّق الهدف ($effectiveGoal د)",
+                            text = "الأخضر: تحقّق الهدف ($effectiveGoal جولات)",
                             style = MaterialTheme.typography.labelSmall,
                             color = CalmGreen,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)

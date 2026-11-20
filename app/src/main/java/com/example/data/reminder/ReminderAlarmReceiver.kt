@@ -52,20 +52,20 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
 
             val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
             val todayDay = PracticeDay.fromCalendarDayOfWeek(cal.get(Calendar.DAY_OF_WEEK))
-            val todayMinutes = repository.getTodayMinutesSnapshot()
+            val todayRounds = repository.getTodayRoundsSnapshot()
 
             if (PracticeGoalLogic.shouldNotifyToday(
                     reminderEnabled = settings.reminderEnabled,
                     todayDay = todayDay,
                     practiceDays = settings.practiceDays,
-                    todayMinutes = todayMinutes,
-                    dailyGoalMinutes = settings.dailyGoalMinutes
+                    todayRounds = todayRounds,
+                    dailyGoalRounds = settings.dailyGoalRounds
                 )
             ) {
                 ReminderNotificationHelper.showDailyReminderNotification(
                     context = context,
-                    todayMinutes = todayMinutes,
-                    dailyGoalMinutes = settings.dailyGoalMinutes
+                    todayRounds = todayRounds,
+                    dailyGoalRounds = settings.dailyGoalRounds
                 )
             }
         }

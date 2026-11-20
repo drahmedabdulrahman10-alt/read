@@ -247,13 +247,15 @@ fun ParentAreaScreen(
                             ParentSettingsContent(
                                 state = state,
                                 highlightAiOnboarding = openAiSetup,
-                                onSelectDailyGoal = { viewModel.setDailyGoalMinutes(it) },
+                                onSelectDailyGoalRounds = { viewModel.setDailyGoalRounds(it) },
                                 onTogglePracticeDay = { viewModel.togglePracticeDay(it) },
                                 onToggleReminder = { viewModel.setReminderEnabled(it) },
                                 onNotificationPermissionDenied = { viewModel.onNotificationPermissionDenied() },
                                 onClearNotificationPermissionDenied = { viewModel.clearNotificationPermissionDenied() },
                                 onSelectReminderTime = { h, m -> viewModel.setReminderTime(h, m) },
                                 onSendTestReminder = { viewModel.sendTestReminder() },
+                                onToggleAdvancedDictation = { viewModel.setAdvancedDictationEnabled(it) },
+                                onToggleKeepRecordings = { viewModel.setKeepDiagnosticRecordings(it) },
                                 onToggleAi = { viewModel.setAiEnabled(it) },
                                 onActivateAiOnboarding = { key, cfg ->
                                     viewModel.activateAiOnboarding(key, cfg)
@@ -304,7 +306,7 @@ private fun PinGateContent(
                 text = if (isPinSet) {
                     "هذه المنطقة مخصّصة لمتابعة التقدّم وضبط الإعدادات."
                 } else {
-                    "اختر رمزًا من 4 أرقام لحماية الإعدادات ومفتاح Gemini."
+                    "اختر رمزًا من 4 أرقام لحماية إعدادات وليّ الأمر."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MutedNavy
@@ -472,9 +474,81 @@ private fun ParentOverviewContent(
         }
     }
 
+    // P0-4: Aggregated plain-Arabic error patterns card (no learner audio)
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("parent_error_patterns_card"),
+        colors = CardDefaults.cardColors(containerColor = WarmSurface),
+        border = BorderStroke(1.dp, LearnerBlue.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "تقرير أنماط الأخطاء",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = DeepNavy
+            )
+            Text(
+                text = "ملخّص نصّي مجمّع من آخر المحاولات دون الاحتفاظ بالتسجيلات الصوتية.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MutedNavy
+            )
+            if (state.errorPatterns.isEmpty()) {
+                Text(
+                    text = "لا توجد أنماط أخطاء متكررة حاليًا — استمرار هادئ ورائع!",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CalmGreen
+                )
+            } else {
+                state.errorPatterns.forEach { pattern ->
+                    Surface(
+                        color = WarmOffWhite,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, WarmBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = pattern.patternTitleAr,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = CalmAmber,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${pattern.count} مرات",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = DeepNavy
+                                )
+                            }
+                            if (pattern.guidanceAr.isNotBlank()) {
+                                Text(
+                                    text = pattern.guidanceAr,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MutedNavy
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Last7DaysGoalBarChart(
         days = state.last7Days,
-        goalMinutes = state.settings.dailyGoalMinutes,
+        goalRounds = state.settings.dailyGoalRounds,
         practiceDays = state.settings.practiceDays
     )
 
@@ -652,13 +726,15 @@ private fun StatSummaryCard(
 private fun ParentSettingsContent(
     state: ParentUiState,
     highlightAiOnboarding: Boolean,
-    onSelectDailyGoal: (Int) -> Unit,
+    onSelectDailyGoalRounds: (Int) -> Unit,
     onTogglePracticeDay: (PracticeDay) -> Unit,
     onToggleReminder: (Boolean) -> Unit,
     onNotificationPermissionDenied: () -> Unit,
     onClearNotificationPermissionDenied: () -> Unit,
     onSelectReminderTime: (Int, Int) -> Unit,
     onSendTestReminder: () -> Unit,
+    onToggleAdvancedDictation: (Boolean) -> Unit,
+    onToggleKeepRecordings: (Boolean) -> Unit,
     onToggleAi: (Boolean) -> Unit,
     onActivateAiOnboarding: (String, GeminiModelsConfig) -> Unit,
     onSaveApiKey: (String) -> Unit,
@@ -693,7 +769,7 @@ private fun ParentSettingsContent(
 
     DailyGoalAndReminderSection(
         state = state,
-        onSelectDailyGoal = onSelectDailyGoal,
+        onSelectDailyGoalRounds = onSelectDailyGoalRounds,
         onTogglePracticeDay = onTogglePracticeDay,
         onToggleReminder = onToggleReminder,
         onNotificationPermissionDenied = onNotificationPermissionDenied,
@@ -702,7 +778,78 @@ private fun ParentSettingsContent(
         onSendTestReminder = onSendTestReminder
     )
 
-    // AI Onboarding & Key
+    // P0-2 & P0-4: Privacy & Advanced Dictation toggles
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("privacy_and_advanced_card"),
+        colors = CardDefaults.cardColors(containerColor = WarmSurface),
+        border = BorderStroke(1.dp, WarmBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "الخصوصية والإملاء",
+                style = MaterialTheme.typography.titleMedium,
+                color = DeepNavy,
+                fontWeight = FontWeight.Bold
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "الاحتفاظ بالتسجيلات للتشخيص",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = DeepNavy
+                    )
+                    Text(
+                        text = "الافتراضي: متوقف (تُحذَف تسجيلات القراءة فورًا بعد التقييم). عند التفعيل تُحفَظ 7 أيام فقط ثم تُحذَف تلقائيًا.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedNavy
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = state.settings.keepDiagnosticRecordings,
+                    onCheckedChange = onToggleKeepRecordings,
+                    modifier = Modifier.testTag("keep_diagnostic_recordings_switch")
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "وضع متقدم",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = DeepNavy
+                    )
+                    Text(
+                        text = "إتاحة كتابة الجملة الكاملة والإملاء الورقي بالتصوير بالإضافة إلى الإملاء المرحلي (تُحذَف صور الورق فورًا بعد التصحيح).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedNavy
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = state.settings.advancedDictationEnabled,
+                    onCheckedChange = onToggleAdvancedDictation,
+                    modifier = Modifier.testTag("advanced_dictation_switch")
+                )
+            }
+        }
+    }
+
+    // AI Onboarding & Key (strictly optional, with privacy notice)
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -724,18 +871,14 @@ private fun ParentSettingsContent(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "تفعيل الذكاء الاصطناعي",
+                        text = "الذكاء الاصطناعي (اختياري)",
                         style = MaterialTheme.typography.titleMedium,
                         color = DeepNavy,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = if (state.settings.hasApiKey && state.settings.aiEnabled) {
-                            "مفعّل — الاستماع مضبوط على وضع «${state.settings.engineMode.labelAr}»"
-                        } else {
-                            "الصق مفتاح Gemini API ثم اختبر الاتصال لتفعيل الذكاء الاصطناعي ووضع «الاثنان» تلقائيًا."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "يعمل التطبيق بالكامل دون مفتاح (بالتعرّف الصوتي على الجهاز والصوت المدمج). عند تفعيل مفتاح Gemini اختياريًا، تُرسَل التسجيلات الصوتية إلى Google للمعالجة.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MutedNavy
                     )
                 }
@@ -1202,7 +1345,7 @@ private fun ParentSettingsContent(
 @Composable
 private fun DailyGoalAndReminderSection(
     state: ParentUiState,
-    onSelectDailyGoal: (Int) -> Unit,
+    onSelectDailyGoalRounds: (Int) -> Unit,
     onTogglePracticeDay: (PracticeDay) -> Unit,
     onToggleReminder: (Boolean) -> Unit,
     onNotificationPermissionDenied: () -> Unit,
@@ -1256,10 +1399,10 @@ private fun DailyGoalAndReminderSection(
                 fontWeight = FontWeight.Bold
             )
 
-            // 1. Daily goal choices (5, 10, 15, 20, 30; default 10)
+            // 1. Daily goal choices in rounds (2, 3, 4, 5; default 3; 1 round ≈ 3.5 min)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "الهدف اليومي بالدقائق",
+                    text = "الهدف اليومي بالجولات (الجولة ≈ 3.5 دقائق)",
                     style = MaterialTheme.typography.labelLarge,
                     color = DeepNavy
                 )
@@ -1267,17 +1410,17 @@ private fun DailyGoalAndReminderSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    MasteryConfig.DAILY_GOAL_CHOICES.forEach { minutesChoice ->
-                        val selected = settings.dailyGoalMinutes == minutesChoice
+                    MasteryConfig.DAILY_GOAL_ROUNDS_CHOICES.forEach { roundsChoice ->
+                        val selected = settings.dailyGoalRounds == roundsChoice
                         FilterChip(
                             selected = selected,
-                            onClick = { onSelectDailyGoal(minutesChoice) },
-                            label = { Text("$minutesChoice د") },
+                            onClick = { onSelectDailyGoalRounds(roundsChoice) },
+                            label = { Text(PracticeGoalLogic.formatRoundsGoalChipLabelAr(roundsChoice)) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = LearnerBlueContainer,
                                 selectedLabelColor = LearnerBlue
                             ),
-                            modifier = Modifier.testTag("goal_chip_$minutesChoice")
+                            modifier = Modifier.testTag("goal_rounds_chip_$roundsChoice")
                         )
                     }
                 }
@@ -1316,7 +1459,7 @@ private fun DailyGoalAndReminderSection(
                     )
                 } else {
                     Text(
-                        text = "أيام الراحة غير المحدّدة لا تقطع سلسلة الانتظام لدى الطالب.",
+                        text = "أيام الراحة غير المحدّدة لا تقطع السلسلة، كما يُسمح بيوم غياب واحد أسبوعيًا ضمن «السلسلة المرنة».",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MutedNavy
                     )

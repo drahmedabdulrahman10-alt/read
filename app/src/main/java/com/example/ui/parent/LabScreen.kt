@@ -244,13 +244,15 @@ fun LabScreen(
                                 attempt.wordResults.forEach { w ->
                                     val bg = when (w.status) {
                                         WordStatus.CORRECT -> CalmGreenContainer
-                                        WordStatus.WRONG -> CorrectionRedContainer
+                                        WordStatus.WRONG -> CalmAmberContainer
                                         WordStatus.SKIPPED -> CalmAmberContainer
+                                        WordStatus.UNCERTAIN -> LearnerBlueContainer
                                     }
                                     val fg = when (w.status) {
                                         WordStatus.CORRECT -> CalmGreen
-                                        WordStatus.WRONG -> CorrectionRed
+                                        WordStatus.WRONG -> CalmAmber
                                         WordStatus.SKIPPED -> CalmAmber
+                                        WordStatus.UNCERTAIN -> LearnerBlue
                                     }
                                     Surface(color = bg, shape = RoundedCornerShape(8.dp)) {
                                         val label = buildString {
@@ -258,6 +260,7 @@ fun LabScreen(
                                             if (w.status == WordStatus.WRONG && !w.heardWord.isNullOrBlank()) {
                                                 append(" (${w.heardWord})")
                                             }
+                                            if (w.status == WordStatus.UNCERTAIN) append(" [لم أتأكد]")
                                             if (w.wasOverridden) append(" [تعديل]")
                                         }
                                         Text(
@@ -295,12 +298,16 @@ fun LabScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = attempt.wavFileName?.let { "WAV: $it" } ?: "WAV: غير متاح (ميكروفون مباشر)",
+                                    text = if (attempt.hasPlayableAudio && !attempt.wavFileName.isNullOrBlank()) {
+                                        "WAV: ${attempt.wavFileName}"
+                                    } else {
+                                        "الصوت: محذوف تلقائيًا (حماية الخصوصية)"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MutedNavy,
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (!attempt.wavFileName.isNullOrBlank()) {
+                                if (attempt.hasPlayableAudio && !attempt.wavFileName.isNullOrBlank()) {
                                     OutlinedButton(
                                         onClick = { viewModel.togglePlayWav(attempt.wavFileName) },
                                         modifier = Modifier.testTag("lab_play_wav_${attempt.id}")

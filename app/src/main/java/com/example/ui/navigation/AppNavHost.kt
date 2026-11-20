@@ -24,12 +24,12 @@ import com.example.ui.reading.ReadingViewModel
 
 object Routes {
     const val HOME = "home"
-    const val READING = "reading/{textId}"
+    const val READING = "reading/{textId}?round={round}"
     const val DICTATION = "dictation/{textId}/{mode}/{method}"
     const val PARENT = "parent?aiSetup={aiSetup}"
     const val LAB = "lab"
 
-    fun reading(textId: String) = "reading/$textId"
+    fun reading(textId: String, roundIndex: Int = 0) = "reading/$textId?round=$roundIndex"
     fun dictation(textId: String, mode: DictationMode, method: DictationInputMethod) =
         "dictation/$textId/${mode.name}/${method.name}"
     fun parent(aiSetup: Boolean = false) = "parent?aiSetup=$aiSetup"
@@ -54,8 +54,8 @@ fun AppNavHost(container: AppContainer) {
             )
             HomeScreen(
                 viewModel = vm,
-                onOpenReading = { textId ->
-                    navController.navigate(Routes.reading(textId))
+                onOpenReading = { textId, roundIndex ->
+                    navController.navigate(Routes.reading(textId, roundIndex))
                 },
                 onOpenDictation = { textId, mode, method ->
                     navController.navigate(Routes.dictation(textId, mode, method))
@@ -68,12 +68,20 @@ fun AppNavHost(container: AppContainer) {
 
         composable(
             route = Routes.READING,
-            arguments = listOf(navArgument("textId") { type = NavType.StringType })
+            arguments = listOf(
+                navArgument("textId") { type = NavType.StringType },
+                navArgument("round") {
+                    type = NavType.IntType
+                    defaultValue = 0
+                }
+            )
         ) { backStackEntry ->
             val textId = backStackEntry.arguments?.getString("textId").orEmpty()
+            val roundIndex = backStackEntry.arguments?.getInt("round") ?: 0
             val vm: ReadingViewModel = viewModel(
                 factory = ReadingViewModel.Factory(
                     textId = textId,
+                    roundIndex = roundIndex,
                     context = context,
                     repository = container.repository,
                     settingsDataStore = container.settingsDataStore,

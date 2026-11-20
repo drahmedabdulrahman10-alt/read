@@ -155,6 +155,51 @@ class WavRecorder(private val context: Context) {
             return File(File(context.filesDir, "recordings"), fileName)
         }
 
+        fun getRecordingsDir(context: Context): File = File(context.filesDir, "recordings")
+
+        fun getPaperPhotosDir(context: Context): File = File(context.filesDir, "paper_photos")
+
+        /**
+         * Privacy cleanup for learner audio recordings:
+         * - When [keepForDiagnostic] is false (default), deletes ALL raw WAV files immediately.
+         * - When [keepForDiagnostic] is true, deletes WAV files older than [retentionDays] (default 7).
+         */
+        fun cleanupRecordings(
+            context: Context,
+            keepForDiagnostic: Boolean,
+            retentionDays: Int = com.example.domain.model.MasteryConfig.DIAGNOSTIC_RECORDINGS_RETENTION_DAYS,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Set<String> {
+            val dir = getRecordingsDir(context)
+            if (!dir.exists() || !dir.isDirectory) return emptySet()
+            val cutoff = nowMillis - retentionDays.coerceAtLeast(1).toLong() * 24L * 3600L * 1000L
+            val deleted = mutableSetOf<String>()
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile) {
+                    val shouldDelete = !keepForDiagnostic || file.lastModified() < cutoff
+                    if (shouldDelete && runCatching { file.delete() }.getOrDefault(false)) {
+                        deleted.add(file.name)
+                    }
+                }
+            }
+            return deleted
+        }
+
+        /**
+         * Privacy cleanup: removes any leftover temporary paper-dictation photos.
+         */
+        fun cleanupPaperPhotos(context: Context): Int {
+            val dir = getPaperPhotosDir(context)
+            if (!dir.exists() || !dir.isDirectory) return 0
+            var count = 0
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile && runCatching { file.delete() }.getOrDefault(false)) {
+                    count++
+                }
+            }
+            return count
+        }
+
         fun writePcmAsWav(pcmBytes: ByteArray, outFile: File, sampleRate: Int = 24_000) {
             outFile.parentFile?.mkdirs()
             FileOutputStream(outFile).use { fos ->

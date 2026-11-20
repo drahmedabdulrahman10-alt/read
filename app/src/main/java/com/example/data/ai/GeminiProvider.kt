@@ -1399,15 +1399,16 @@ $mistakesSummary
             return@withContext Result.failure(it)
         }
         val nonCorrectPositions = wordResults
-            .filter { it.status != WordStatus.CORRECT }
+            .filter { it.status.isFlaggedForPractice }
             .map { it.position }
             .toSet()
 
         val perWordLines = wordResults.joinToString("\n") { w ->
             val statusAr = when (w.status) {
                 WordStatus.CORRECT -> "صحيحة"
-                WordStatus.WRONG -> "خطأ"
+                WordStatus.WRONG -> "تحتاج تدريبًا"
                 WordStatus.SKIPPED -> "ناقصة"
+                WordStatus.UNCERTAIN -> "غير مؤكدة (لم أتأكد)"
             }
             "[${w.position}] الكلمة المطلوبة: ${w.expectedWord} | حكم الكود: $statusAr | ما سُمع: ${w.heardWord ?: "—"}"
         }

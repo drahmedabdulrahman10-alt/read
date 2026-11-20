@@ -13,6 +13,7 @@ import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.MasteryConfig
 import com.example.domain.model.PracticeDay
 import com.example.domain.model.SpeechEngineMode
+import com.example.domain.practice.PracticeGoalLogic
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -29,11 +30,14 @@ data class AppSettings(
     val storyTextSizeSp: Float = MasteryConfig.DEFAULT_TEXT_SIZE_SP,
     val isPinSet: Boolean = false,
     val modelsConfig: GeminiModelsConfig = GeminiModelsConfig(),
+    val dailyGoalRounds: Int = MasteryConfig.DAILY_GOAL_ROUNDS_DEFAULT,
     val dailyGoalMinutes: Int = MasteryConfig.DAILY_GOAL_MINUTES,
     val practiceDays: Set<PracticeDay> = PracticeDay.ALL_DAYS,
     val reminderEnabled: Boolean = false,
     val reminderHour: Int = MasteryConfig.DEFAULT_REMINDER_HOUR,
-    val reminderMinute: Int = MasteryConfig.DEFAULT_REMINDER_MINUTE
+    val reminderMinute: Int = MasteryConfig.DEFAULT_REMINDER_MINUTE,
+    val advancedDictationEnabled: Boolean = false,
+    val keepDiagnosticRecordings: Boolean = false
 )
 
 class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
@@ -56,10 +60,13 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
         val TTS_VOICE = stringPreferencesKey("tts_voice")
         val MODELS_EXPLICIT_VERSION = intPreferencesKey("models_explicit_version")
         val DAILY_GOAL_MINUTES = intPreferencesKey("daily_goal_minutes")
+        val DAILY_GOAL_ROUNDS = intPreferencesKey("daily_goal_rounds")
         val PRACTICE_DAYS_CSV = stringPreferencesKey("practice_days_csv")
         val REMINDER_ENABLED = booleanPreferencesKey("reminder_enabled")
         val REMINDER_HOUR = intPreferencesKey("reminder_hour")
         val REMINDER_MINUTE = intPreferencesKey("reminder_minute")
+        val ADVANCED_DICTATION_ENABLED = booleanPreferencesKey("advanced_dictation_enabled")
+        val KEEP_DIAGNOSTIC_RECORDINGS = booleanPreferencesKey("keep_diagnostic_recordings")
     }
 
     val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
@@ -72,12 +79,14 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
             ?.let { name -> SpeechEngineMode.entries.firstOrNull { it.name == name } }
             ?: defaultMode
 
-        val rawGoal = prefs[Keys.DAILY_GOAL_MINUTES] ?: MasteryConfig.DAILY_GOAL_MINUTES
-        val goalMinutes = if (rawGoal in MasteryConfig.DAILY_GOAL_CHOICES) {
-            rawGoal
-        } else {
-            MasteryConfig.DAILY_GOAL_MINUTES
+        val rawLegacyMinutes = prefs[Keys.DAILY_GOAL_MINUTES]
+        val rawStoredRounds = prefs[Keys.DAILY_GOAL_ROUNDS]
+        val goalRounds = when {
+            rawStoredRounds != null && rawStoredRounds in MasteryConfig.DAILY_GOAL_ROUNDS_CHOICES -> rawStoredRounds
+            rawLegacyMinutes != null -> PracticeGoalLogic.migrateMinutesGoalToRounds(rawLegacyMinutes)
+            else -> MasteryConfig.DAILY_GOAL_ROUNDS_DEFAULT
         }
+        val goalMinutes = PracticeGoalLogic.approxMinutesForRounds(goalRounds)
 
         val explicitModelsVersion = prefs[Keys.MODELS_EXPLICIT_VERSION] ?: 0
         fun resolveTextRoleModel(stored: String?, fallback: String): String {
@@ -123,11 +132,14 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
                 ttsVoice = prefs[Keys.TTS_VOICE]?.takeIf { it.isNotBlank() }
                     ?: defaults.ttsVoice
             ),
+            dailyGoalRounds = goalRounds,
             dailyGoalMinutes = goalMinutes,
             practiceDays = PracticeDay.fromCsvOrDefault(prefs[Keys.PRACTICE_DAYS_CSV]),
             reminderEnabled = prefs[Keys.REMINDER_ENABLED] ?: false,
             reminderHour = (prefs[Keys.REMINDER_HOUR] ?: MasteryConfig.DEFAULT_REMINDER_HOUR).coerceIn(0, 23),
-            reminderMinute = (prefs[Keys.REMINDER_MINUTE] ?: MasteryConfig.DEFAULT_REMINDER_MINUTE).coerceIn(0, 59)
+            reminderMinute = (prefs[Keys.REMINDER_MINUTE] ?: MasteryConfig.DEFAULT_REMINDER_MINUTE).coerceIn(0, 59),
+            advancedDictationEnabled = prefs[Keys.ADVANCED_DICTATION_ENABLED] ?: false,
+            keepDiagnosticRecordings = prefs[Keys.KEEP_DIAGNOSTIC_RECORDINGS] ?: false
         )
     }
 
@@ -229,14 +241,34 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
         return storedHash == KeystoreCrypto.hashPin(pin)
     }
 
-    suspend fun setDailyGoalMinutes(minutes: Int) {
-        val valid = if (minutes in MasteryConfig.DAILY_GOAL_CHOICES) {
-            minutes
+    suspend fun setDailyGoalRounds(rounds: Int) {
+        val valid = if (rounds in MasteryConfig.DAILY_GOAL_ROUNDS_CHOICES) {
+            rounds
         } else {
-            MasteryConfig.DAILY_GOAL_MINUTES
+            MasteryConfig.DAILY_GOAL_ROUNDS_DEFAULT
         }
         dataStore.edit { prefs ->
-            prefs[Keys.DAILY_GOAL_MINUTES] = valid
+            prefs[Keys.DAILY_GOAL_ROUNDS] = valid
+            prefs[Keys.DAILY_GOAL_MINUTES] = PracticeGoalLogic.approxMinutesForRounds(valid)
+        }
+    }
+
+    suspend fun setDailyGoalMinutes(minutes: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.DAILY_GOAL_MINUTES] = minutes
+            prefs.remove(Keys.DAILY_GOAL_ROUNDS)
+        }
+    }
+
+    suspend fun setAdvancedDictationEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.ADVANCED_DICTATION_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setKeepDiagnosticRecordings(keep: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.KEEP_DIAGNOSTIC_RECORDINGS] = keep
         }
     }
 

@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,7 +47,6 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -71,7 +72,6 @@ import com.example.domain.model.DictationMode
 import com.example.domain.model.StoryText
 import com.example.domain.practice.PracticeGoalLogic
 import com.example.ui.components.UnreviewedBadge
-import com.example.ui.components.formatPercentAr
 import com.example.ui.theme.CalmAmber
 import com.example.ui.theme.CalmAmberContainer
 import com.example.ui.theme.CalmGreen
@@ -90,7 +90,7 @@ import java.io.File
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
-    onOpenReading: (String) -> Unit,
+    onOpenReading: (String, Int) -> Unit,
     onOpenDictation: (String, DictationMode, DictationInputMethod) -> Unit,
     onOpenParent: (Boolean) -> Unit
 ) {
@@ -112,7 +112,7 @@ fun HomeScreen(
                             style = MaterialTheme.typography.headlineMedium
                         )
                         Text(
-                            text = "المسار التعليمي",
+                            text = "جولات قصيرة ومريحة",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MutedNavy
                         )
@@ -148,19 +148,10 @@ fun HomeScreen(
             ) {
                 item {
                     DailyGoalBanner(
-                        todayMinutes = state.todayMinutes,
-                        goalMinutes = state.dailyGoalMinutes,
+                        todayRounds = state.todayRounds,
+                        goalRounds = state.dailyGoalRounds,
                         streakDays = state.streakDays
                     )
-                }
-
-                if (state.showOptionalAiCard) {
-                    item(key = "optional_ai_card") {
-                        OptionalAiCard(
-                            onSetup = { onOpenParent(true) },
-                            onDismiss = { viewModel.dismissOptionalAiCard() }
-                        )
-                    }
                 }
 
                 state.levels.forEach { level ->
@@ -178,6 +169,7 @@ fun HomeScreen(
                             bundledCoverUris = state.bundledCoverUris,
                             illustrationsDir = File(context.filesDir, "illustrations"),
                             imageModel = state.imageModel,
+                            advancedDictationEnabled = state.advancedDictationEnabled,
                             onSelectTab = { tab -> viewModel.selectTab(level, tab) },
                             onOpenReading = onOpenReading,
                             isDictationModeUnlocked = { textId, mode ->
@@ -194,61 +186,14 @@ fun HomeScreen(
 }
 
 @Composable
-private fun OptionalAiCard(
-    onSetup: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("optional_ai_card"),
-        colors = CardDefaults.cardColors(containerColor = WarmSurface),
-        border = BorderStroke(1.dp, WarmBorder)
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = "ميزات إضافية اختيارية",
-                style = MaterialTheme.typography.titleMedium,
-                color = DeepNavy
-            )
-            Text(
-                text = "صوت أوضح وصور للقصص عند إضافة مفتاح Gemini من منطقة وليّ الأمر.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MutedNavy
-            )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = onSetup,
-                    modifier = Modifier.testTag("optional_ai_setup_button")
-                ) {
-                    Text("تفعيل الذكاء الاصطناعي")
-                }
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag("optional_ai_dismiss_button")
-                ) {
-                    Text("لا أريد", color = MutedNavy)
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun DailyGoalBanner(
-    todayMinutes: Int,
-    goalMinutes: Int,
+    todayRounds: Int,
+    goalRounds: Int,
     streakDays: Int
 ) {
-    val effectiveGoal = goalMinutes.coerceAtLeast(1)
-    val goalMet = todayMinutes >= effectiveGoal
-    val progress = (todayMinutes.toFloat() / effectiveGoal).coerceIn(0f, 1f)
+    val effectiveGoal = goalRounds.coerceAtLeast(1)
+    val goalMet = todayRounds >= effectiveGoal
+    val progress = (todayRounds.toFloat() / effectiveGoal).coerceIn(0f, 1f)
     val accentColor = if (goalMet) CalmGreen else LearnerBlue
 
     Card(
@@ -302,19 +247,13 @@ private fun DailyGoalBanner(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "اليوم: $todayMinutes من $effectiveGoal دقيقة",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = DeepNavy,
-                            modifier = Modifier.testTag("home_daily_goal_text")
-                        )
-                    }
+                    Text(
+                        text = "اليوم: $todayRounds من $effectiveGoal جولات",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = DeepNavy,
+                        modifier = Modifier.testTag("home_daily_goal_text")
+                    )
 
                     LinearProgressIndicator(
                         progress = { progress },
@@ -326,37 +265,32 @@ private fun DailyGoalBanner(
                         trackColor = WarmSurfaceVariant
                     )
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        color = if (streakDays > 0) CalmAmberContainer else WarmSurfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (streakDays > 0) CalmAmber.copy(alpha = 0.35f) else WarmBorder
+                        ),
+                        modifier = Modifier.testTag("home_streak_badge")
                     ) {
-                        Surface(
-                            color = if (streakDays > 0) CalmAmberContainer else WarmSurfaceVariant,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (streakDays > 0) CalmAmber.copy(alpha = 0.35f) else WarmBorder
-                            ),
-                            modifier = Modifier.testTag("home_streak_badge")
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.LocalFireDepartment,
-                                    contentDescription = null,
-                                    tint = if (streakDays > 0) CalmAmber else MutedNavy,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = PracticeGoalLogic.formatStreakLabelAr(streakDays),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (streakDays > 0) CalmAmber else MutedNavy,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Filled.LocalFireDepartment,
+                                contentDescription = null,
+                                tint = if (streakDays > 0) CalmAmber else MutedNavy,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = PracticeGoalLogic.formatStreakLabelAr(streakDays),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (streakDays > 0) CalmAmber else MutedNavy,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }
@@ -382,7 +316,7 @@ private fun DailyGoalBanner(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "أحسنت! أتممت هدف اليوم بثبات — استمرارك يصنع فرقًا حقيقيًا.",
+                            text = "أحسنت! أتممتَ جولات اليوم — يمكنك التوقّف وأنت فخور بإنجازك.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = CalmGreen,
                             fontWeight = FontWeight.Medium
@@ -391,7 +325,7 @@ private fun DailyGoalBanner(
                 }
             } else {
                 Text(
-                    text = "بضع دقائق مركّزة كل يوم تصنع فرقًا واضحًا.",
+                    text = "كل جولة 3–4 دقائق فقط: 3 جمل قراءة + كلمتا إملاء.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MutedNavy
                 )
@@ -411,8 +345,9 @@ private fun LevelPathCard(
     bundledCoverUris: Map<String, String>,
     illustrationsDir: File,
     imageModel: String,
+    advancedDictationEnabled: Boolean,
     onSelectTab: (LevelTab) -> Unit,
-    onOpenReading: (String) -> Unit,
+    onOpenReading: (String, Int) -> Unit,
     isDictationModeUnlocked: (String, DictationMode) -> Boolean,
     onOpenDictation: (String, DictationMode, DictationInputMethod) -> Unit
 ) {
@@ -444,54 +379,48 @@ private fun LevelPathCard(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (unlocked) LearnerBlueContainer else WarmBorder),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(if (unlocked) LearnerBlueContainer else WarmBorder),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (unlocked) {
-                            Text(
-                                text = "$level",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = LearnerBlue,
-                                fontWeight = FontWeight.Bold
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = "مستوى مغلق",
-                                tint = MutedNavy,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                    Column {
+                    if (unlocked) {
                         Text(
-                            text = levelTitle,
+                            text = "$level",
                             style = MaterialTheme.typography.titleMedium,
-                            color = DeepNavy
+                            color = LearnerBlue,
+                            fontWeight = FontWeight.Bold
                         )
-                        Text(
-                            text = if (unlocked) {
-                                "أُنجِز $passedCount من ${texts.size} نصوص"
-                            } else {
-                                "يُفتح بعد إتقان جميع نصوص المستوى السابق"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MutedNavy
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = "مستوى مغلق",
+                            tint = MutedNavy,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
+                }
+                Column {
+                    Text(
+                        text = levelTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = DeepNavy
+                    )
+                    Text(
+                        text = if (unlocked) {
+                            "أُنجِز $passedCount من ${texts.size} نصوص"
+                        } else {
+                            "يُفتح بعد إتمام نصوص المستوى السابق"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MutedNavy
+                    )
                 }
             }
 
@@ -510,7 +439,7 @@ private fun LevelPathCard(
                         },
                         modifier = Modifier.testTag("level_${level}_tab_reading")
                     ) {
-                        Text("القراءة")
+                        Text("الجولات (قراءة)")
                     }
                     SegmentedButton(
                         selected = selectedTab == LevelTab.DICTATION,
@@ -547,9 +476,8 @@ private fun LevelPathCard(
                             ReadingTextItem(
                                 story = text,
                                 progress = progress,
-                                hasCachedIllustration = hasCachedIllust,
                                 coverModel = coverModel,
-                                onClick = { onOpenReading(text.id) }
+                                onOpenRound = { roundIdx -> onOpenReading(text.id, roundIdx) }
                             )
                         }
                     }
@@ -559,6 +487,7 @@ private fun LevelPathCard(
                             DictationTextModesCard(
                                 story = text,
                                 progress = progressMap[text.id],
+                                advancedDictationEnabled = advancedDictationEnabled,
                                 isModeUnlocked = { mode -> isDictationModeUnlocked(text.id, mode) },
                                 onStartDictation = { mode, method ->
                                     onOpenDictation(text.id, mode, method)
@@ -572,15 +501,25 @@ private fun LevelPathCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReadingTextItem(
     story: StoryText,
     progress: TextProgressEntity?,
-    hasCachedIllustration: Boolean,
     coverModel: Any?,
-    onClick: () -> Unit
+    onOpenRound: (Int) -> Unit
 ) {
-    val passed = progress?.passedReading == true
+    val rounds = remember(story.id) { PracticeGoalLogic.splitStoryIntoRounds(story) }
+    val completedRounds = remember(progress?.completedRoundsCsv) {
+        progress?.completedRoundsCsv.orEmpty()
+            .split(",")
+            .mapNotNull { it.trim().toIntOrNull() }
+            .toSet()
+    }
+    val passed = progress?.passedReading == true ||
+        (rounds.isNotEmpty() && rounds.all { it.roundIndex in completedRounds })
+    val nextRoundIndex = rounds.firstOrNull { it.roundIndex !in completedRounds }?.roundIndex ?: 0
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -589,77 +528,104 @@ private fun ReadingTextItem(
         color = WarmOffWhite,
         border = BorderStroke(1.dp, WarmBorder)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (coverModel != null) {
-                AsyncImage(
-                    model = coverModel,
-                    contentDescription = "صورة ${story.title}",
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(10.dp)),
-                    contentScale = ContentScale.Crop
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = story.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = DeepNavy
+                if (coverModel != null) {
+                    AsyncImage(
+                        model = coverModel,
+                        contentDescription = "صورة ${story.title}",
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(10.dp)),
+                        contentScale = ContentScale.Crop
                     )
-                    if (!story.reviewed) {
-                        UnreviewedBadge()
+                    Spacer(modifier = Modifier.width(12.dp))
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = story.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = DeepNavy
+                        )
+                        if (!story.reviewed) {
+                            UnreviewedBadge()
+                        }
+                        if (passed) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = "متقَن",
+                                tint = CalmGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
-                    if (passed) {
-                        Icon(
-                            imageVector = Icons.Filled.CheckCircle,
-                            contentDescription = "متقَن",
-                            tint = CalmGreen,
-                            modifier = Modifier.size(18.dp)
+                    val subtitle = buildString {
+                        if (story.topic.isNotBlank()) append(story.topic)
+                        if (rounds.isNotEmpty()) {
+                            if (isNotEmpty()) append(" · ")
+                            append("الجولات: ${completedRounds.size} من ${rounds.size}")
+                        }
+                    }
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MutedNavy
                         )
                     }
                 }
-                val subtitle = buildString {
-                    if (story.topic.isNotBlank()) append(story.topic)
-                    if (progress != null && progress.bestAccuracy > 0f) {
-                        if (isNotEmpty()) append(" · ")
-                        append("أفضل دقّة ${formatPercentAr(progress.bestAccuracy)}")
-                    }
-                    if (hasCachedIllustration) {
-                        if (isNotEmpty()) append(" · ")
-                        append("لوحة محفوظة")
-                    }
-                }
-                if (subtitle.isNotBlank()) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = { onOpenRound(nextRoundIndex) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (passed) CalmGreen else LearnerBlue
+                    ),
+                    modifier = Modifier.testTag("start_reading_${story.id}")
+                ) {
                     Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MutedNavy
+                        when {
+                            passed -> "مراجعة"
+                            completedRounds.isNotEmpty() -> "أكمل ج${nextRoundIndex + 1}"
+                            else -> "ابدأ"
+                        }
                     )
                 }
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Button(
-                onClick = onClick,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (passed) CalmGreen else LearnerBlue
-                ),
-                modifier = Modifier.testTag("start_reading_${story.id}")
-            ) {
-                Text(if (passed) "مراجعة" else "ابدأ")
+
+            if (rounds.size > 1) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    rounds.forEach { r ->
+                        val done = r.roundIndex in completedRounds
+                        FilterChip(
+                            selected = done,
+                            onClick = { onOpenRound(r.roundIndex) },
+                            label = { Text(if (done) "جولة ${r.roundIndex + 1} ✓" else "جولة ${r.roundIndex + 1}") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = CalmGreenContainer,
+                                selectedLabelColor = CalmGreen
+                            )
+                        )
+                    }
+                }
             }
         }
     }
@@ -669,10 +635,12 @@ private fun ReadingTextItem(
 private fun DictationTextModesCard(
     story: StoryText,
     progress: TextProgressEntity?,
+    advancedDictationEnabled: Boolean,
     isModeUnlocked: (DictationMode) -> Boolean,
     onStartDictation: (DictationMode, DictationInputMethod) -> Unit
 ) {
-    var selectedMethod by remember { mutableStateOf(DictationInputMethod.SCREEN) }
+    var selectedLegacyMethod by remember { mutableStateOf(DictationInputMethod.SCREEN) }
+    val legacyMethods = remember { listOf(DictationInputMethod.SCREEN, DictationInputMethod.PAPER) }
     val passedSet = progress?.passedDictationModesCsv
         ?.split(",")
         ?.filter { it.isNotBlank() }
@@ -690,93 +658,119 @@ private fun DictationTextModesCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = story.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = DeepNavy
-                )
-                if (!story.reviewed || story.dictationSentences.any { !it.reviewed }) {
-                    UnreviewedBadge()
-                }
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "طريقة الإجابة:",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MutedNavy
-                )
-                DictationInputMethod.entries.forEach { method ->
-                    FilterChip(
-                        selected = selectedMethod == method,
-                        onClick = { selectedMethod = method },
-                        label = { Text(method.labelAr) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = LearnerBlueContainer,
-                            selectedLabelColor = LearnerBlue
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = story.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = DeepNavy
                         )
+                        if (!story.reviewed || story.dictationSentences.any { !it.reviewed }) {
+                            UnreviewedBadge()
+                        }
+                    }
+                    Text(
+                        text = "إملاء مرحلي: اختر الحرف ← رتّب المقاطع ← اكتب الكلمة",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedNavy
                     )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = { onStartDictation(DictationMode.AUDIO, DictationInputMethod.STAGED) },
+                    modifier = Modifier.testTag("start_staged_dictation_${story.id}")
+                ) {
+                    Text("ابدأ")
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DictationMode.entries.forEach { mode ->
-                    val modeUnlocked = isModeUnlocked(mode)
-                    val modeDone = passedSet.contains(mode.name)
+            // Optional legacy full-sentence / paper-photo modes ONLY when parent enabled "وضع متقدم"
+            if (advancedDictationEnabled) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("advanced_dictation_section_${story.id}")
+                ) {
+                    Text(
+                        text = "وضع متقدم (جملة كاملة / ورق):",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MutedNavy
+                    )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = when {
-                                    modeDone -> Icons.Filled.CheckCircle
-                                    modeUnlocked -> Icons.Filled.EditNote
-                                    else -> Icons.Filled.Lock
-                                },
-                                contentDescription = null,
-                                tint = when {
-                                    modeDone -> CalmGreen
-                                    modeUnlocked -> LearnerBlue
-                                    else -> MutedNavy
-                                },
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "${mode.order + 1}. ${mode.labelAr}",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = if (modeUnlocked) DeepNavy else MutedNavy
+                        legacyMethods.forEach { method ->
+                            FilterChip(
+                                selected = selectedLegacyMethod == method,
+                                onClick = { selectedLegacyMethod = method },
+                                label = { Text(method.labelAr) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = LearnerBlueContainer,
+                                    selectedLabelColor = LearnerBlue
+                                )
                             )
                         }
-                        if (modeUnlocked) {
-                            OutlinedButton(
-                                onClick = { onStartDictation(mode, selectedMethod) },
-                                modifier = Modifier.testTag("start_dictation_${story.id}_${mode.name}")
+                    }
+
+                    DictationMode.entries.forEach { mode ->
+                        val modeUnlocked = isModeUnlocked(mode)
+                        val modeDone = passedSet.contains(mode.name)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Text(if (modeDone) "أعِد" else "ابدأ")
-                            }
-                        } else {
-                            Surface(
-                                color = WarmSurfaceVariant,
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text(
-                                    text = "مقفل",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MutedNavy,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                Icon(
+                                    imageVector = when {
+                                        modeDone -> Icons.Filled.CheckCircle
+                                        modeUnlocked -> Icons.Filled.EditNote
+                                        else -> Icons.Filled.Lock
+                                    },
+                                    contentDescription = null,
+                                    tint = when {
+                                        modeDone -> CalmGreen
+                                        modeUnlocked -> LearnerBlue
+                                        else -> MutedNavy
+                                    },
+                                    modifier = Modifier.size(18.dp)
                                 )
+                                Text(
+                                    text = "${mode.order + 1}. ${mode.labelAr}",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (modeUnlocked) DeepNavy else MutedNavy
+                                )
+                            }
+                            if (modeUnlocked) {
+                                OutlinedButton(
+                                    onClick = { onStartDictation(mode, selectedLegacyMethod) },
+                                    modifier = Modifier.testTag("start_dictation_${story.id}_${mode.name}")
+                                ) {
+                                    Text(if (modeDone) "أعِد" else "ابدأ")
+                                }
+                            } else {
+                                Surface(
+                                    color = WarmSurfaceVariant,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = "مقفل",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MutedNavy,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
                             }
                         }
                     }

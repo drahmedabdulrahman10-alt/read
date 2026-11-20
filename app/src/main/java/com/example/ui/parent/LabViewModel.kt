@@ -57,6 +57,7 @@ data class LabAttemptUi(
     val overriddenCount: Int,
     val overriddenWords: List<String>,
     val wavFileName: String?,
+    val hasPlayableAudio: Boolean = false,
     val engineNote: String?
 )
 
@@ -64,6 +65,7 @@ data class LabUiState(
     val diagnostics: LabDiagnosticsUi = LabDiagnosticsUi(),
     val attempts: List<LabAttemptUi> = emptyList(),
     val playingFileName: String? = null,
+    val keepDiagnosticRecordings: Boolean = false,
     val statusMessage: String? = null,
     val isRunningGeminiDiag: Boolean = false,
     val geminiDiagReport: GeminiFullDiagnosticsReport? = null
@@ -115,8 +117,9 @@ class LabViewModel(
                 resolvedModels = inputs.resolvedModels,
                 ttsQuotaState = inputs.ttsQuota
             ),
-            attempts = rows.map { it.toUi() },
+            attempts = rows.map { it.toUi(inputs.settings.keepDiagnosticRecordings) },
             playingFileName = playing,
+            keepDiagnosticRecordings = inputs.settings.keepDiagnosticRecordings,
             statusMessage = msg,
             isRunningGeminiDiag = runningDiag,
             geminiDiagReport = diagReport
@@ -127,7 +130,10 @@ class LabViewModel(
         initialValue = LabUiState()
     )
 
-    private fun ReadingAttemptLogEntity.toUi(): LabAttemptUi {
+    private fun ReadingAttemptLogEntity.toUi(keepAudio: Boolean): LabAttemptUi {
+        val playable = keepAudio &&
+            !wavFileName.isNullOrBlank() &&
+            WavRecorder.getRecordingFile(context, wavFileName).exists()
         return LabAttemptUi(
             id = id,
             timestamp = timestamp,
@@ -141,7 +147,8 @@ class LabViewModel(
             durationMs = durationMs,
             overriddenCount = overriddenCount,
             overriddenWords = repository.decodeStringList(overriddenWordsJson),
-            wavFileName = wavFileName,
+            wavFileName = if (playable) wavFileName else null,
+            hasPlayableAudio = playable,
             engineNote = engineNote
         )
     }

@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 
 enum class LevelTab {
     READING,
@@ -30,10 +29,10 @@ data class HomeUiState(
     val progressMap: Map<String, TextProgressEntity> = emptyMap(),
     val bundledCoverUris: Map<String, String> = emptyMap(),
     val unlockedLevels: Set<Int> = setOf(1),
-    val todayMinutes: Int = 0,
-    val dailyGoalMinutes: Int = MasteryConfig.DAILY_GOAL_MINUTES,
+    val todayRounds: Int = 0,
+    val dailyGoalRounds: Int = MasteryConfig.DAILY_GOAL_ROUNDS_DEFAULT,
     val streakDays: Int = 0,
-    val showOptionalAiCard: Boolean = false,
+    val advancedDictationEnabled: Boolean = false,
     val imageModel: String = GeminiModelsConfig().imageModel,
     val selectedTabByLevel: Map<Int, LevelTab> = emptyMap()
 )
@@ -61,17 +60,17 @@ class HomeViewModel(
     val uiState: StateFlow<HomeUiState> = combine(
         repository.observeProgressMap(),
         repository.observeUnlockedLevels(),
-        repository.observeDailyMinutesMap(),
+        repository.observeDailyRoundsMap(),
         selectedTabs,
         settingsDataStore.settingsFlow
-    ) { progressMap, unlockedLevels, dailyMinutesMap, tabs, settings ->
+    ) { progressMap, unlockedLevels, dailyRoundsMap, tabs, settings ->
         val grouped = repository.allTexts.groupBy { it.level }
         val todayIso = repository.currentDateIso()
-        val todayMinutes = dailyMinutesMap[todayIso] ?: 0
-        val streak = PracticeGoalLogic.calculatePracticeStreak(
+        val todayRounds = dailyRoundsMap[todayIso] ?: 0
+        val streak = PracticeGoalLogic.calculateForgivingPracticeStreak(
             todayIso = todayIso,
-            minutesByDate = dailyMinutesMap,
-            goalMinutes = settings.dailyGoalMinutes,
+            valueByDate = dailyRoundsMap,
+            goalValue = settings.dailyGoalRounds,
             practiceDays = settings.practiceDays
         )
         HomeUiState(
@@ -80,10 +79,10 @@ class HomeViewModel(
             progressMap = progressMap,
             bundledCoverUris = bundledCoversById,
             unlockedLevels = unlockedLevels,
-            todayMinutes = todayMinutes,
-            dailyGoalMinutes = settings.dailyGoalMinutes,
+            todayRounds = todayRounds,
+            dailyGoalRounds = settings.dailyGoalRounds,
             streakDays = streak,
-            showOptionalAiCard = (!settings.hasApiKey || !settings.aiEnabled) && !settings.aiHintDismissed,
+            advancedDictationEnabled = settings.advancedDictationEnabled,
             imageModel = settings.modelsConfig.imageModel,
             selectedTabByLevel = tabs
         )
@@ -97,12 +96,6 @@ class HomeViewModel(
             selectedTabByLevel = allLevels.associateWith { LevelTab.READING }
         )
     )
-
-    fun dismissOptionalAiCard() {
-        viewModelScope.launch {
-            settingsDataStore.dismissAiHint()
-        }
-    }
 
     fun selectTab(level: Int, tab: LevelTab) {
         selectedTabs.value = selectedTabs.value.toMutableMap().apply {

@@ -6,12 +6,10 @@ import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
-import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.example.QiraaApp
 import com.example.data.local.AppRepository
 import com.example.data.local.prefs.AppSettings
 import com.example.data.local.prefs.SettingsDataStore
@@ -20,13 +18,20 @@ import com.example.data.reminder.ReminderBootReceiver
 import com.example.data.reminder.ReminderNotificationHelper
 import com.example.data.reminder.ReminderScheduler
 import com.example.data.seed.SeedRepository
+import com.example.data.speech.WavRecorder
+import com.example.domain.model.DictationCategory
+import com.example.domain.model.DictationInputMethod
+import com.example.domain.model.DictationMode
 import com.example.domain.model.PracticeDay
 import com.example.domain.model.PracticeSessionType
-import kotlinx.coroutines.delay
+import com.example.domain.model.SpeechEngineMode
+import com.example.domain.model.WordResult
+import com.example.domain.model.WordStatus
+import com.example.domain.practice.ErrorPatternReportBuilder
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -37,6 +42,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -46,12 +52,11 @@ class PracticeDatabaseMigrationAndRepoTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun `Room MIGRATION_1_2 preserves existing v1 progress and daily_practice data and enables v2 columns`() = runTest {
+    fun `Room MIGRATION_1_2 and MIGRATION_2_3 preserve existing data and add round columns without destructive migration`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val dbFile = tempFolder.newFile("legacy_v1_qiraa.db")
+        val dbFile = tempFolder.newFile("legacy_v1_to_v3_qiraa.db")
         if (dbFile.exists()) dbFile.delete()
 
-        // 1. Create an authentic version-1 SQLite database matching v1 schema and insert user data
         val rawV1 = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
         try {
             rawV1.execSQL(
@@ -79,7 +84,6 @@ class PracticeDatabaseMigrationAndRepoTest {
                 "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '194e861fc834569aa955746923589861')"
             )
 
-            // Seed v1 rows
             rawV1.execSQL(
                 "INSERT INTO `text_progress` VALUES ('level1_goal', 1, 0.95, 48.0, 2, 'COPIED,OBSERVED')"
             )
@@ -91,68 +95,70 @@ class PracticeDatabaseMigrationAndRepoTest {
             rawV1.close()
         }
 
-        // 2. Open with Room v2 + MIGRATION_1_2 (no destructive migration)
         val migratedDb = Room.databaseBuilder(
             context,
             AppDatabase::class.java,
             dbFile.absolutePath
         )
-            .addMigrations(AppDatabase.MIGRATION_1_2)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
 
         try {
-            // Verify v1 text_progress row survived intact
             val progress = migratedDb.textProgressDao().getById("level1_goal")
             assertNotNull(progress)
             assertTrue(progress!!.passedReading)
             assertEquals("COPIED,OBSERVED", progress.passedDictationModesCsv)
+            assertEquals("", progress.completedRoundsCsv)
 
-            // Verify v1 daily_practice row survived intact with new v2 default columns
             val legacyPractice = migratedDb.dailyPracticeDao().getByDate("2026-11-17")
             assertNotNull(legacyPractice)
             assertEquals(720, legacyPractice!!.secondsPractised)
             assertEquals(0, legacyPractice.readingSeconds)
             assertEquals(0, legacyPractice.dictationSeconds)
+            assertEquals(0, legacyPractice.roundsCompleted)
 
-            // Verify AppRepository aggregates reading + dictation seconds onto existing & new days
             val repo = AppRepository(context, migratedDb, SeedRepository(context))
             repo.addPracticeSeconds(
                 seconds = 180,
                 sessionType = PracticeSessionType.READING,
                 dateIsoOverride = "2026-11-17"
             )
-            repo.addPracticeSeconds(
-                seconds = 120,
-                sessionType = PracticeSessionType.DICTATION,
+            val newTodayRounds = repo.recordStoryRoundCompleted(
+                textId = "level1_cycling",
+                roundIndex = 0,
+                totalRounds = 2,
                 dateIsoOverride = "2026-11-18"
             )
-            repo.addPracticeSeconds(
-                seconds = 210,
-                sessionType = PracticeSessionType.READING,
+            assertEquals(1, newTodayRounds)
+            val cyclingProgress = migratedDb.textProgressDao().getById("level1_cycling")!!
+            assertEquals("0", cyclingProgress.completedRoundsCsv)
+            assertFalse(cyclingProgress.passedReading)
+
+            val afterRound2 = repo.recordStoryRoundCompleted(
+                textId = "level1_cycling",
+                roundIndex = 1,
+                totalRounds = 2,
                 dateIsoOverride = "2026-11-18"
             )
+            assertEquals(2, afterRound2)
+            val cyclingDone = migratedDb.textProgressDao().getById("level1_cycling")!!
+            assertEquals("0,1", cyclingDone.completedRoundsCsv)
+            assertTrue(cyclingDone.passedReading)
 
             val updatedNov17 = migratedDb.dailyPracticeDao().getByDate("2026-11-17")!!
-            assertEquals(900, updatedNov17.secondsPractised) // 720 + 180
+            assertEquals(900, updatedNov17.secondsPractised)
             assertEquals(180, updatedNov17.readingSeconds)
-            assertEquals(0, updatedNov17.dictationSeconds)
 
-            val updatedNov18 = migratedDb.dailyPracticeDao().getByDate("2026-11-18")!!
-            assertEquals(330, updatedNov18.secondsPractised) // 120 + 210
-            assertEquals(210, updatedNov18.readingSeconds)
-            assertEquals(120, updatedNov18.dictationSeconds)
-
-            val minutesMap = repo.observeDailyMinutesMap().first()
-            assertEquals(15, minutesMap["2026-11-17"]) // 900s = 15m
-            assertEquals(5, minutesMap["2026-11-18"])  // 330s = 5m
+            val roundsMap = repo.observeDailyRoundsMap().first()
+            assertEquals(2, roundsMap["2026-11-18"])
         } finally {
             migratedDb.close()
         }
     }
 
     @Test
-    fun `SettingsDataStore persists goal days and reminder settings and ReminderScheduler updates AlarmManager`() = runTest {
+    fun `SettingsDataStore migrates legacy minutes goal to rounds and persists privacy and advanced flags`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val testDataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) {
             tempFolder.newFile("settings_test_1.preferences_pb")
@@ -161,27 +167,38 @@ class PracticeDatabaseMigrationAndRepoTest {
 
         // Verify defaults
         val initial = store.settingsFlow.first()
-        assertEquals(10, initial.dailyGoalMinutes)
+        assertEquals(3, initial.dailyGoalRounds)
+        assertEquals(false, initial.advancedDictationEnabled)
+        assertEquals(false, initial.keepDiagnosticRecordings)
         assertEquals(PracticeDay.ALL_DAYS, initial.practiceDays)
         assertEquals(false, initial.reminderEnabled)
         assertEquals(17, initial.reminderHour)
         assertEquals(0, initial.reminderMinute)
 
-        // Persist updated parent settings
+        // Legacy minutes goal migrates to nearest rounds option
+        store.setDailyGoalMinutes(15)
+        assertEquals(4, store.settingsFlow.first().dailyGoalRounds)
+        store.setDailyGoalMinutes(5)
+        assertEquals(2, store.settingsFlow.first().dailyGoalRounds)
+
+        // Explicit rounds + parent settings
         val chosenDays = setOf(PracticeDay.SATURDAY, PracticeDay.MONDAY, PracticeDay.WEDNESDAY)
-        store.setDailyGoalMinutes(20)
+        store.setDailyGoalRounds(5)
         store.setPracticeDays(chosenDays)
         store.setReminderTime(18, 30)
         store.setReminderEnabled(true)
+        store.setAdvancedDictationEnabled(true)
+        store.setKeepDiagnosticRecordings(true)
 
         val updated: AppSettings = store.settingsFlow.first()
-        assertEquals(20, updated.dailyGoalMinutes)
+        assertEquals(5, updated.dailyGoalRounds)
         assertEquals(chosenDays, updated.practiceDays)
         assertEquals(true, updated.reminderEnabled)
         assertEquals(18, updated.reminderHour)
         assertEquals(30, updated.reminderMinute)
+        assertEquals(true, updated.advancedDictationEnabled)
+        assertEquals(true, updated.keepDiagnosticRecordings)
 
-        // Verify AlarmManager scheduling & cancellation without exact-alarm permission
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val shadowAlarm = Shadows.shadowOf(alarmManager)
 
@@ -194,7 +211,7 @@ class PracticeDatabaseMigrationAndRepoTest {
     }
 
     @Test
-    fun `ReminderAlarmReceiver posts notification only when goal not met and ReminderBootReceiver reschedules on boot`() = runTest {
+    fun `ReminderAlarmReceiver posts rounds notification only when rounds goal not met and ReminderBootReceiver reschedules`() = runTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
 
@@ -213,27 +230,27 @@ class PracticeDatabaseMigrationAndRepoTest {
             val store = SettingsDataStore(testDataStore)
             val repo = AppRepository(app, inMemoryDb, SeedRepository(app))
 
-            store.setDailyGoalMinutes(10)
+            store.setDailyGoalRounds(3)
             store.setPracticeDays(PracticeDay.ALL_DAYS)
             store.setReminderTime(17, 0)
             store.setReminderEnabled(true)
             notificationManager.cancelAll()
 
-            // 1. Goal not met (0 / 10 min) -> posts notification with tap intent
+            // 1. Goal not met (0 / 3 rounds) -> posts notification mentioning remaining rounds
             ReminderAlarmReceiver.handleAlarmTrigger(
                 context = app,
                 settingsDataStore = store,
                 repository = repo
             )
             val posted = shadowNotificationManager.getNotification(ReminderNotificationHelper.NOTIFICATION_ID)
-            assertNotNull("Expected daily reminder notification when goal is not met", posted)
+            assertNotNull("Expected daily reminder notification when rounds goal is not met", posted)
             val bodyText = posted.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-            assertTrue("Unexpected notification text: $bodyText", bodyText.contains("بقي لك 10 دقائق اليوم"))
+            assertTrue("Unexpected notification text: $bodyText", bodyText.contains("بقيت لك 3 جولات اليوم"))
             assertNotNull(posted.contentIntent)
 
-            // 2. Goal met (600s = 10 / 10 min) -> does NOT post notification
+            // 2. Goal met (3 / 3 rounds) -> does NOT post notification
             notificationManager.cancelAll()
-            repo.addPracticeSeconds(600, PracticeSessionType.READING)
+            repo.incrementDailyRounds(3)
             ReminderAlarmReceiver.handleAlarmTrigger(
                 context = app,
                 settingsDataStore = store,
@@ -247,6 +264,86 @@ class PracticeDatabaseMigrationAndRepoTest {
 
             ReminderBootReceiver.rescheduleOnBoot(context = app, settingsDataStore = store)
             assertNotNull("Expected boot receiver to reschedule reminder alarm", shadowAlarm.nextScheduledAlarm)
+        } finally {
+            inMemoryDb.close()
+        }
+    }
+
+    @Test
+    fun `P0-4 privacy cleanup deletes recordings and paper photos and error patterns report aggregates plain Arabic`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val recDir = WavRecorder.getRecordingsDir(context).apply { mkdirs() }
+        val photoDir = WavRecorder.getPaperPhotosDir(context).apply { mkdirs() }
+
+        val now = 1_700_000_000_000L
+        val recentWav = File(recDir, "recent.wav").apply {
+            writeBytes(ByteArray(64))
+            setLastModified(now - 2L * 24L * 3600L * 1000L) // 2 days old
+        }
+        val expiredWav = File(recDir, "expired.wav").apply {
+            writeBytes(ByteArray(64))
+            setLastModified(now - 9L * 24L * 3600L * 1000L) // 9 days old (> 7 days)
+        }
+        val paperPhoto = File(photoDir, "paper_test.jpg").apply { writeBytes(ByteArray(32)) }
+
+        // Keep diagnostic recordings ON -> deletes only > 7 day file, keeps recent file
+        WavRecorder.cleanupRecordings(context, keepForDiagnostic = true, retentionDays = 7, nowMillis = now)
+        assertTrue(recentWav.exists())
+        assertFalse(expiredWav.exists())
+
+        // Keep diagnostic recordings OFF (default) -> deletes all WAVs; paper cleanup deletes photos
+        WavRecorder.cleanupRecordings(context, keepForDiagnostic = false, retentionDays = 7, nowMillis = now)
+        WavRecorder.cleanupPaperPhotos(context)
+        assertFalse(recentWav.exists())
+        assertFalse(paperPhoto.exists())
+
+        // Error pattern aggregation produces plain-Arabic patterns and excludes UNCERTAIN/overridden
+        val inMemoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = AppRepository(context, inMemoryDb, SeedRepository(context))
+            repo.logDictationMistake(
+                textId = "level1_goal",
+                mode = DictationMode.AUDIO,
+                inputMethod = DictationInputMethod.STAGED,
+                expectedWord = "المدرسة",
+                typedWord = "المدرسه",
+                category = DictationCategory.TA_MARBUTA_HA
+            )
+            repo.logDictationMistake(
+                textId = "level1_goal",
+                mode = DictationMode.AUDIO,
+                inputMethod = DictationInputMethod.STAGED,
+                expectedWord = "سؤال",
+                typedWord = "سوال",
+                category = DictationCategory.HAMZAT
+            )
+            repo.logReadingAttempt(
+                textId = "level1_goal",
+                sentenceId = "s1",
+                expectedSentence = "ذَهَبَ سَامِي إِلَى المَلْعَبِ.",
+                engineMode = SpeechEngineMode.DEVICE,
+                deviceTranscript = "ذهب سامي الملعب",
+                geminiTranscript = null,
+                alternatives = emptyList(),
+                wordResults = listOf(
+                    WordResult(0, "ذَهَبَ", "ذهب", WordStatus.CORRECT),
+                    WordResult(1, "سَامِي", "سامي", WordStatus.UNCERTAIN), // must be ignored!
+                    WordResult(2, "إِلَى", null, WordStatus.SKIPPED),       // small skipped word -> حذف الكلمات الصغيرة
+                    WordResult(3, "المَلْعَبِ", "الملعب", WordStatus.CORRECT)
+                ),
+                extraWords = emptyList(),
+                durationMs = 3_000L,
+                wavFileName = null,
+                engineNote = null
+            )
+
+            val patterns = repo.observeErrorPatterns().first()
+            val titles = patterns.map { it.patternTitleAr }
+            assertTrue("Expected التاء المربوطة/الهاء in $titles", "التاء المربوطة/الهاء" in titles)
+            assertTrue("Expected الهمزات in $titles", "الهمزات" in titles)
+            assertTrue("Expected حذف الكلمات الصغيرة in $titles", "حذف الكلمات الصغيرة" in titles)
         } finally {
             inMemoryDb.close()
         }

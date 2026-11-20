@@ -9,6 +9,7 @@ import com.example.data.local.db.ReadingSessionSummaryEntity
 import com.example.data.local.db.TextProgressEntity
 import com.example.data.local.db.WordBankEntity
 import com.example.data.seed.SeedRepository
+import com.example.data.speech.WavRecorder
 import com.example.domain.model.DictationCategory
 import com.example.domain.model.DictationInputMethod
 import com.example.domain.model.DictationMode
@@ -19,6 +20,8 @@ import com.example.domain.model.SpeechEngineMode
 import com.example.domain.model.StoryText
 import com.example.domain.model.WordResult
 import com.example.domain.model.WordStatus
+import com.example.domain.practice.ErrorPatternItem
+import com.example.domain.practice.ErrorPatternReportBuilder
 import com.example.domain.practice.PracticeGoalLogic
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
@@ -72,7 +75,8 @@ data class DayPracticeUi(
     val shortLabel: String,
     val dayLabelAr: String = "",
     val dayOfWeek: PracticeDay = PracticeDay.SATURDAY,
-    val minutes: Float
+    val minutes: Float,
+    val rounds: Int = 0
 )
 
 class AppRepository(
@@ -116,9 +120,26 @@ class AppRepository(
         PracticeGoalLogic.secondsToWholeMinutes(seconds)
     }
 
+    fun observeTodayRounds(): Flow<Int> = db.dailyPracticeDao().observeLast14Days().map { list ->
+        val today = todayIso()
+        val entity = list.firstOrNull { it.dateIso == today }
+        entity?.let { PracticeGoalLogic.effectiveRoundsForEntity(it) } ?: 0
+    }
+
+    fun observeTodaySeconds(): Flow<Int> = db.dailyPracticeDao().observeLast14Days().map { list ->
+        val today = todayIso()
+        val entity = list.firstOrNull { it.dateIso == today }
+        entity?.let { PracticeGoalLogic.effectiveSecondsForEntity(it) } ?: 0
+    }
+
     fun observeDailyMinutesMap(): Flow<Map<String, Int>> =
         db.dailyPracticeDao().observeAll().map { rows ->
             PracticeGoalLogic.aggregateDailyMinutes(rows)
+        }
+
+    fun observeDailyRoundsMap(): Flow<Map<String, Int>> =
+        db.dailyPracticeDao().observeAll().map { rows ->
+            PracticeGoalLogic.aggregateDailyRounds(rows)
         }
 
     fun observeLast7DaysPractice(): Flow<List<DayPracticeUi>> =
@@ -138,14 +159,17 @@ class AppRepository(
                 val iso = sdfIso.format(cal.time)
                 val shortLabel = sdfShort.format(cal.time)
                 val practiceDay = PracticeDay.fromCalendarDayOfWeek(cal.get(Calendar.DAY_OF_WEEK))
-                val seconds = byDate[iso]?.let { PracticeGoalLogic.effectiveSecondsForEntity(it) } ?: 0
+                val entity = byDate[iso]
+                val seconds = entity?.let { PracticeGoalLogic.effectiveSecondsForEntity(it) } ?: 0
+                val rounds = entity?.let { PracticeGoalLogic.effectiveRoundsForEntity(it) } ?: 0
                 cal.add(Calendar.DAY_OF_YEAR, 1)
                 DayPracticeUi(
                     dateIso = iso,
                     shortLabel = shortLabel,
                     dayLabelAr = practiceDay.shortLabelAr,
                     dayOfWeek = practiceDay,
-                    minutes = seconds / 60f
+                    minutes = seconds / 60f,
+                    rounds = rounds
                 )
             }
         }
@@ -167,11 +191,100 @@ class AppRepository(
     fun observeLabAttempts(): Flow<List<ReadingAttemptLogEntity>> =
         db.readingAttemptLogDao().observeAll()
 
+    fun observeErrorPatterns(): Flow<List<ErrorPatternItem>> = combine(
+        db.readingAttemptLogDao().observeAll(),
+        db.dictationMistakeDao().observeAll()
+    ) { readingLogs, dictationMistakes ->
+        ErrorPatternReportBuilder.buildPatterns(
+            readingLogs = readingLogs,
+            dictationMistakes = dictationMistakes,
+            decodeWordResults = ::decodeWordResults
+        )
+    }
+
     suspend fun getTodayMinutesSnapshot(): Int {
         val existing = db.dailyPracticeDao().getByDate(todayIso()) ?: return 0
         return PracticeGoalLogic.secondsToWholeMinutes(
             PracticeGoalLogic.effectiveSecondsForEntity(existing)
         )
+    }
+
+    suspend fun getTodayRoundsSnapshot(): Int {
+        val existing = db.dailyPracticeDao().getByDate(todayIso()) ?: return 0
+        return PracticeGoalLogic.effectiveRoundsForEntity(existing)
+    }
+
+    suspend fun getTodaySecondsSnapshot(): Int {
+        val existing = db.dailyPracticeDao().getByDate(todayIso()) ?: return 0
+        return PracticeGoalLogic.effectiveSecondsForEntity(existing)
+    }
+
+    suspend fun incrementDailyRounds(
+        count: Int = 1,
+        dateIsoOverride: String? = null
+    ): Int {
+        if (count <= 0) return getTodayRoundsSnapshot()
+        return practiceWriteMutex.withLock {
+            val targetDate = dateIsoOverride ?: todayIso()
+            val existing = db.dailyPracticeDao().getByDate(targetDate)
+            val newRounds = (existing?.roundsCompleted ?: 0) + count
+            db.dailyPracticeDao().upsert(
+                DailyPracticeEntity(
+                    dateIso = targetDate,
+                    secondsPractised = existing?.secondsPractised ?: 0,
+                    readingSeconds = existing?.readingSeconds ?: 0,
+                    dictationSeconds = existing?.dictationSeconds ?: 0,
+                    lastUpdatedMillis = System.currentTimeMillis(),
+                    roundsCompleted = newRounds
+                )
+            )
+            newRounds
+        }
+    }
+
+    suspend fun recordStoryRoundCompleted(
+        textId: String,
+        roundIndex: Int,
+        totalRounds: Int,
+        dateIsoOverride: String? = null
+    ): Int {
+        val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
+        val completedSet = existing.completedRoundsCsv
+            .split(",")
+            .mapNotNull { it.trim().toIntOrNull() }
+            .toMutableSet()
+        completedSet.add(roundIndex)
+        val allRoundsDone = totalRounds > 0 && (0 until totalRounds).all { it in completedSet }
+        db.textProgressDao().upsert(
+            existing.copy(
+                completedRoundsCsv = completedSet.sorted().joinToString(","),
+                passedReading = existing.passedReading || allRoundsDone
+            )
+        )
+        return incrementDailyRounds(count = 1, dateIsoOverride = dateIsoOverride)
+    }
+
+    suspend fun cleanupPrivacyMedia(
+        keepDiagnosticRecordings: Boolean,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        WavRecorder.cleanupPaperPhotos(context)
+        val deletedWavs = WavRecorder.cleanupRecordings(
+            context = context,
+            keepForDiagnostic = keepDiagnosticRecordings,
+            retentionDays = MasteryConfig.DIAGNOSTIC_RECORDINGS_RETENTION_DAYS,
+            nowMillis = nowMillis
+        )
+        if (deletedWavs.isNotEmpty()) {
+            runCatching {
+                if (!keepDiagnosticRecordings) {
+                    db.readingAttemptLogDao().clearAllWavFileNames()
+                } else {
+                    val cutoff = nowMillis - MasteryConfig.DIAGNOSTIC_RECORDINGS_RETENTION_DAYS.toLong() * 24L * 3600L * 1000L
+                    db.readingAttemptLogDao().clearWavFileNamesOlderThan(cutoff)
+                }
+            }
+        }
     }
 
     fun recordPracticeSecondsAsync(
@@ -205,7 +318,8 @@ class AppRepository(
                     secondsPractised = newTotal,
                     readingSeconds = newReading,
                     dictationSeconds = newDictation,
-                    lastUpdatedMillis = System.currentTimeMillis()
+                    lastUpdatedMillis = System.currentTimeMillis(),
+                    roundsCompleted = existing?.roundsCompleted ?: 0
                 )
             )
         }
@@ -472,9 +586,9 @@ class AppRepository(
         for (log in recentReadingLogs) {
             val words = decodeWordResults(log.perWordResultJson)
             totalWordsChecked += words.size
-            totalWordsCorrect += words.count { it.status == WordStatus.CORRECT }
+            totalWordsCorrect += words.count { it.status.isAccepted }
             readingWordIssues.addAll(
-                words.filter { it.status != WordStatus.CORRECT && !it.wasOverridden }
+                words.filter { it.status.isFlaggedForPractice && !it.wasOverridden }
             )
         }
 

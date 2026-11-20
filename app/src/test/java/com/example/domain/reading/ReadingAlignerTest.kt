@@ -267,4 +267,180 @@ class ReadingAlignerTest {
             MasteryConfig.readingFuzzyMaxDistance = prevMaxDistance
         }
     }
+
+    @Test
+    fun `P0-1 hesitation and syllable-by-syllable sounding out are accepted as correct`() {
+        val prevMaxDistance = MasteryConfig.readingFuzzyMaxDistance
+        try {
+            MasteryConfig.readingFuzzyMaxDistance = 0
+
+            // Sounding out syllables followed by full word
+            val soundedThenFull = alignReadingDetailed(
+                "ذَهَبَ سَامِي إِلَى المَلْعَبِ.",
+                listOf("ذ ذهب س سا سامي الى ال مل عب الملعب")
+            )
+            assertTrue(
+                "Expected all words CORRECT on sounding-out then full word: ${soundedThenFull.wordResults}",
+                soundedThenFull.wordResults.all { it.status == WordStatus.CORRECT }
+            )
+
+            // Pure syllable-by-syllable sounding out merged into expected word
+            val pureSyllables = alignReadingDetailed(
+                "ذَهَبَ سَامِي إِلَى المَلْعَبِ.",
+                listOf("ذهب سا مي الى ال مل عب")
+            )
+            assertTrue(
+                "Expected all words CORRECT on syllable-by-syllable sounding out: ${pureSyllables.wordResults}",
+                pureSyllables.wordResults.all { it.status == WordStatus.CORRECT }
+            )
+        } finally {
+            MasteryConfig.readingFuzzyMaxDistance = prevMaxDistance
+        }
+    }
+
+    @Test
+    fun `P0-1 repetitions and self-corrections use the last attempt`() {
+        val prevMaxDistance = MasteryConfig.readingFuzzyMaxDistance
+        try {
+            MasteryConfig.readingFuzzyMaxDistance = 0
+
+            // Self-correction: misread then immediately said the right word
+            val selfCorrected = alignReadingDetailed(
+                "ذَهَبَ سَامِي إِلَى المَلْعَبِ.",
+                listOf("ذهب رامي سامي الى البيت الملعب")
+            )
+            assertTrue(
+                "Expected self-corrected sentence to be all CORRECT: ${selfCorrected.wordResults}",
+                selfCorrected.wordResults.all { it.status == WordStatus.CORRECT }
+            )
+
+            // Repeated words across sentence
+            val repeated = alignReadingDetailed(
+                "لَعِبَ مَعَ فَرِيقِهِ.",
+                listOf("لعب لعب مع مع فريقه فريقه")
+            )
+            assertTrue(repeated.wordResults.all { it.status == WordStatus.CORRECT })
+        } finally {
+            MasteryConfig.readingFuzzyMaxDistance = prevMaxDistance
+        }
+    }
+
+    @Test
+    fun `P0-1 final short-vowel case-ending and pausal sukun differences are accepted`() {
+        val prevMaxDistance = MasteryConfig.readingFuzzyMaxDistance
+        try {
+            MasteryConfig.readingFuzzyMaxDistance = 0
+
+            assertEquals("المَلْعَب", ArabicTextUtils.stripFinalShortVowelAndTanween("المَلْعَبِ"))
+            assertEquals("هَدَف", ArabicTextUtils.stripFinalShortVowelAndTanween("هَدَفًا".dropLast(1)))
+
+            // Pausal sukun + different case endings + tanween fath dropped/nunated
+            val results = alignReading(
+                "سَجَّلَ سَامِي هَدَفًا جَمِيلًا فِي المَلْعَبِ.",
+                listOf("سَجَّلْ سَامِي هَدَفْ جَمِيلُنْ فِي المَلْعَبُ")
+            )
+            assertTrue(
+                "Expected case-ending & pausal sukun variants to be all CORRECT: $results",
+                results.all { it.status == WordStatus.CORRECT }
+            )
+        } finally {
+            MasteryConfig.readingFuzzyMaxDistance = prevMaxDistance
+        }
+    }
+
+    @Test
+    fun `P0-1 common Arabic dialect substitutions do not mark words wrong`() {
+        val prevMaxDistance = MasteryConfig.readingFuzzyMaxDistance
+        try {
+            MasteryConfig.readingFuzzyMaxDistance = 0
+
+            // ث~ت/س, ذ~د/ز, ظ~ض/ز, ق~ء/ك/ج, ة~ه, final ى~ي, hamza seats
+            val results1 = alignReading(
+                "ذَهَبَ التِّلْمِيذُ كَثِيرًا وَانْتَظَرَ قَرِيبًا فِي المَدْرَسَةِ.",
+                listOf("دهب التلميز كتير وانتضر جريب في المدرسه")
+            )
+            assertTrue(
+                "Expected dialect substitutions (د/ز/ت/ض/ج/ه) to be all CORRECT: $results1",
+                results1.all { it.status == WordStatus.CORRECT }
+            )
+
+            val results2 = alignReading(
+                "قَالَ طَارِقٌ ثَلَاثَةَ ظِلَالٍ حَتَّى المَسَاءِ.",
+                listOf("كال طارء سلاسة زلال حتي المسا")
+            )
+            assertTrue(
+                "Expected dialect substitutions (ك/ء/س/ز/ي/hamza) to be all CORRECT: $results2",
+                results2.all { it.status == WordStatus.CORRECT }
+            )
+        } finally {
+            MasteryConfig.readingFuzzyMaxDistance = prevMaxDistance
+        }
+    }
+
+    @Test
+    fun `P0-1 genuine wrong word is still flagged WRONG`() {
+        val prevMaxDistance = MasteryConfig.readingFuzzyMaxDistance
+        try {
+            MasteryConfig.readingFuzzyMaxDistance = 0
+            val results = alignReading("ذَهَبَ سَامِي إِلَى المَلْعَبِ.", listOf("ذهب سامي الى المدرسة"))
+            assertEquals(WordStatus.CORRECT, results[0].status)
+            assertEquals(WordStatus.CORRECT, results[1].status)
+            assertEquals(WordStatus.CORRECT, results[2].status)
+            assertEquals(WordStatus.WRONG, results[3].status)
+            assertEquals("المدرسة", results[3].heardWord)
+        } finally {
+            MasteryConfig.readingFuzzyMaxDistance = prevMaxDistance
+        }
+    }
+
+    @Test
+    fun `P0-1 low confidence and disagreeing ASR alternatives mark neutral UNCERTAIN never WRONG`() {
+        val prevMaxDistance = MasteryConfig.readingFuzzyMaxDistance
+        try {
+            MasteryConfig.readingFuzzyMaxDistance = 0
+
+            // Disagreeing alternatives at position 1 ("سامي")
+            val altDisagree = alignReading(
+                "ذَهَبَ سَامِي إِلَى المَلْعَبِ.",
+                listOf(
+                    "ذهب رامي الى الملعب",
+                    "ذهب شادي الى الملعب"
+                )
+            )
+            assertEquals(WordStatus.CORRECT, altDisagree[0].status)
+            assertEquals(WordStatus.UNCERTAIN, altDisagree[1].status)
+            assertTrue("UNCERTAIN must never be flagged as practice error", !altDisagree[1].status.isFlaggedForPractice)
+
+            // Explicit lowConfidence=true (e.g. Gemini fallback / hallucination suspicion)
+            val lowConf = alignReading(
+                "ذَهَبَ سَامِي إِلَى المَلْعَبِ.",
+                listOf("ذهب خالد الى البيت"),
+                lowConfidence = true
+            )
+            assertTrue("Low-confidence must never mark any word WRONG or SKIPPED", lowConf.none { it.status.isFlaggedForPractice })
+            assertEquals(WordStatus.UNCERTAIN, lowConf[1].status)
+            assertEquals(WordStatus.UNCERTAIN, lowConf[3].status)
+        } finally {
+            MasteryConfig.readingFuzzyMaxDistance = prevMaxDistance
+        }
+    }
+
+    @Test
+    fun `P0-1 max 2 flagged words per sentence cap accepts remaining doubtful words`() {
+        val prevMaxDistance = MasteryConfig.readingFuzzyMaxDistance
+        try {
+            MasteryConfig.readingFuzzyMaxDistance = 0
+            val expected = "ذَهَبَ سَامِي إِلَى المَلْعَبِ مَعَ أَصْحَابِهِ."
+            // 5 completely different words -> must cap flagged words to at most 2
+            val results = alignReading(
+                expected = expected,
+                heard = listOf("خرج خالد نحو البيت مع جيرانه")
+            )
+            val flagged = results.filter { it.status.isFlaggedForPractice }
+            assertEquals("At most 2 words may be flagged per sentence: $results", 2, flagged.size)
+            assertEquals(4, results.count { it.status == WordStatus.CORRECT })
+        } finally {
+            MasteryConfig.readingFuzzyMaxDistance = prevMaxDistance
+        }
+    }
 }

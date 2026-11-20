@@ -168,7 +168,12 @@ object AudioSpeechGate {
         val normTranscript = ArabicTextUtils.normalizeForReading(transcript)
         if (normExpected.isBlank() || normTranscript.isBlank()) return false
 
-        val aligned = alignReadingDetailed(expectedSentence, listOf(transcript))
+        val aligned = alignReadingDetailed(
+            expected = expectedSentence,
+            heard = listOf(transcript),
+            lowConfidence = false,
+            maxFlaggedWords = Int.MAX_VALUE
+        )
         if (aligned.wordResults.any { it.status == WordStatus.CORRECT }) {
             return true
         }

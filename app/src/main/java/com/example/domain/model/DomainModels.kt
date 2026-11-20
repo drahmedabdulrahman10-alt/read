@@ -8,6 +8,17 @@ object MasteryConfig {
     const val REQUIRED_QUESTIONS_ANSWERED = 2
     const val DAILY_GOAL_MINUTES = 10
     val DAILY_GOAL_CHOICES = listOf(5, 10, 15, 20, 30)
+    const val DAILY_GOAL_ROUNDS_DEFAULT = 3
+    val DAILY_GOAL_ROUNDS_CHOICES = listOf(2, 3, 4, 5)
+    const val MINUTES_PER_ROUND_APPROX = 3.5f
+    const val SENTENCES_PER_ROUND = 3
+    const val DICTATION_TARGETS_PER_ROUND = 2
+    const val MOVEMENT_BREAK_EVERY_ROUNDS = 2
+    const val MOVEMENT_BREAK_SECONDS = 30
+    const val DAILY_SOFT_CAP_MINUTES = 12
+    const val DAILY_SOFT_CAP_SECONDS = DAILY_SOFT_CAP_MINUTES * 60
+    const val MAX_FLAGGED_WORDS_PER_SENTENCE = 2
+    const val DIAGNOSTIC_RECORDINGS_RETENTION_DAYS = 7
     const val DEFAULT_REMINDER_HOUR = 17
     const val DEFAULT_REMINDER_MINUTE = 0
     const val MAX_PRACTICE_IDLE_GAP_MS = 120_000L
@@ -103,6 +114,7 @@ enum class DictationMode(val order: Int, val labelAr: String, val descriptionAr:
 }
 
 enum class DictationInputMethod(val labelAr: String) {
+    STAGED("الإملاء المرحلي"),
     SCREEN("على الشاشة"),
     PAPER("على الورق")
 }
@@ -146,8 +158,23 @@ data class StoryText(
 enum class WordStatus {
     CORRECT,
     WRONG,
-    SKIPPED
+    SKIPPED,
+    UNCERTAIN;
+
+    val isFlaggedForPractice: Boolean
+        get() = this == WRONG || this == SKIPPED
+
+    val isAccepted: Boolean
+        get() = this == CORRECT || this == UNCERTAIN
 }
+
+data class StoryRound(
+    val storyId: String,
+    val roundIndex: Int,
+    val totalRounds: Int,
+    val sentenceStartIndex: Int,
+    val sentences: List<SentenceItem>
+)
 
 @JsonClass(generateAdapter = true)
 data class WordResult(

@@ -23,7 +23,8 @@ data class ReadingCaptureResult(
     val wavFileName: String?,
     val durationMs: Long,
     val engineNote: String?,
-    val errorMessage: String?
+    val errorMessage: String?,
+    val lowConfidence: Boolean = false
 )
 
 class ReadingCoordinator(
@@ -68,9 +69,7 @@ class ReadingCoordinator(
         if (!aiReady) {
             usingWavCapture = false
             activeMode = SpeechEngineMode.DEVICE
-            activeNote = if (requestedMode != SpeechEngineMode.DEVICE) {
-                "الذكاء الاصطناعي غير مفعّل؛ تم التحويل تلقائيًا إلى محرّك الجهاز."
-            } else null
+            activeNote = null
             activeLiveSession = deviceListener.startLiveContinuousSession(
                 scope = scope,
                 onPartialSegment = partialCallback,
@@ -240,7 +239,8 @@ class ReadingCoordinator(
                                 wavFileName = wavName,
                                 durationMs = durationMs,
                                 engineNote = note,
-                                errorMessage = SILENCE_RETRY_MESSAGE_AR
+                                errorMessage = SILENCE_RETRY_MESSAGE_AR,
+                                lowConfidence = true
                             )
                         }
                         val note = listOfNotNull(
@@ -256,7 +256,8 @@ class ReadingCoordinator(
                             wavFileName = wavName,
                             durationMs = durationMs,
                             engineNote = note,
-                            errorMessage = null
+                            errorMessage = null,
+                            lowConfidence = true
                         )
                     }
                 }
@@ -310,7 +311,8 @@ class ReadingCoordinator(
                         wavFileName = wavName,
                         durationMs = durationMs,
                         engineNote = note,
-                        errorMessage = SILENCE_RETRY_MESSAGE_AR
+                        errorMessage = SILENCE_RETRY_MESSAGE_AR,
+                        lowConfidence = true
                     )
                 }
                 if (ArabicTextUtils.normalizeForReading(gem.primary).isBlank() &&
@@ -334,7 +336,8 @@ class ReadingCoordinator(
                             wavFileName = wavName,
                             durationMs = durationMs,
                             engineNote = note,
-                            errorMessage = null
+                            errorMessage = null,
+                            lowConfidence = true
                         )
                     }
                 }
@@ -439,6 +442,10 @@ class ReadingCoordinator(
                     }
                 } else null
 
+                val isFallbackLowConf = gemUnreliable ||
+                    usedPartialInBoth ||
+                    (useGemini && devEffective.isBlank())
+
                 ReadingCaptureResult(
                     effectiveMode = SpeechEngineMode.BOTH,
                     primaryTranscript = primary,
@@ -448,7 +455,8 @@ class ReadingCoordinator(
                     wavFileName = wavName,
                     durationMs = durationMs,
                     engineNote = noteParts.joinToString(" | ").ifBlank { null },
-                    errorMessage = err
+                    errorMessage = err,
+                    lowConfidence = isFallbackLowConf
                 )
             }
         }
@@ -485,7 +493,8 @@ class ReadingCoordinator(
             wavFileName = wavName,
             durationMs = durationMs,
             engineNote = note,
-            errorMessage = if (effectivePrimary.isBlank()) dev.errorMessage else null
+            errorMessage = if (effectivePrimary.isBlank()) dev.errorMessage else null,
+            lowConfidence = usedPartialFallback
         )
     }
 

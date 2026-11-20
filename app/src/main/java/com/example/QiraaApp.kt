@@ -35,7 +35,7 @@ class AppContainer(application: Application) {
         application,
         AppDatabase::class.java,
         "qiraa_imlaa_db"
-    ).addMigrations(AppDatabase.MIGRATION_1_2).build()
+    ).addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3).build()
 
     val seedRepository: SeedRepository = SeedRepository(application, moshi)
     val bundledContent: BundledContent = BundledContent(application, moshi)
@@ -63,9 +63,12 @@ class AppContainer(application: Application) {
     init {
         ReminderNotificationHelper.ensureChannelCreated(application)
         appScope.launch {
-            val initialSettings = settingsDataStore.settingsFlow.first()
-            if (initialSettings.reminderEnabled) {
-                ReminderScheduler.scheduleOrCancel(application, initialSettings)
+            runCatching {
+                val initialSettings = settingsDataStore.settingsFlow.first()
+                repository.cleanupPrivacyMedia(initialSettings.keepDiagnosticRecordings)
+                if (initialSettings.reminderEnabled) {
+                    ReminderScheduler.scheduleOrCancel(application, initialSettings)
+                }
             }
         }
     }

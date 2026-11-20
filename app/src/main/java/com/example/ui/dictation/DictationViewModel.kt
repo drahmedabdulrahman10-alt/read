@@ -13,20 +13,26 @@ import com.example.data.local.prefs.SettingsDataStore
 import com.example.data.speech.AudioPlayer
 import com.example.data.speech.TtsEngine
 import com.example.data.speech.WordSpeaker
+import com.example.domain.dictation.DictationStage
+import com.example.domain.dictation.DictationTargetWord
+import com.example.domain.dictation.StagedDictationEngine
 import com.example.domain.dictation.checkDictation
 import com.example.domain.model.DictationCategory
 import com.example.domain.model.DictationInputMethod
 import com.example.domain.model.DictationMode
 import com.example.domain.model.DictationResult
 import com.example.domain.model.DictationSentenceItem
+import com.example.domain.model.MasteryConfig
 import com.example.domain.model.PracticeSessionType
 import com.example.domain.model.StoryText
+import com.example.domain.practice.PracticeGoalLogic
 import com.example.domain.practice.PracticeSessionAccumulator
 import com.example.domain.reading.ArabicTextUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
@@ -50,21 +56,27 @@ data class PaperWordMark(
 data class DictationUiState(
     val story: StoryText? = null,
     val settings: AppSettings = AppSettings(),
-    val mode: DictationMode = DictationMode.COPIED,
-    val inputMethod: DictationInputMethod = DictationInputMethod.SCREEN,
+    val mode: DictationMode = DictationMode.AUDIO,
+    val inputMethod: DictationInputMethod = DictationInputMethod.STAGED,
     val sentences: List<DictationSentenceItem> = emptyList(),
     val currentIndex: Int = 0,
     val typedText: String = "",
     val slowMode: Boolean = false,
-    // Mode 2 (المنظور): blurred after tapping "جاهز"
+    // Staged dictation (P0-2 default)
+    val staged: StagedDictationState = StagedDictationState(),
+    val showMovementBreak: Boolean = false,
+    val showDailySoftCap: Boolean = false,
+    val softCapBypassed: Boolean = false,
+    val todayRoundsAfterCompletion: Int = 0,
+    // Legacy Mode 2 (المنظور)
     val isObservedReady: Boolean = false,
-    // Mode 4 (الاختباري): 1 replay allowed per sentence, no slower button, results only at end
+    // Legacy Mode 4 (الاختباري)
     val replaysLeftByIndex: Map<Int, Int> = emptyMap(),
     val hasPlayedInitialByIndex: Set<Int> = emptySet(),
     val checkedItems: List<LoggedDictationItem> = emptyList(),
     val currentSentenceChecked: LoggedDictationItem? = null,
     val isSessionFinished: Boolean = false,
-    // Paper mode
+    // Legacy Paper mode
     val paperPhotoFile: File? = null,
     val showCameraCapture: Boolean = false,
     val paperWords: List<PaperWordMark> = emptyList(),
@@ -135,13 +147,21 @@ class DictationViewModel(
         }
         val initialReplays = sentences.indices.associateWith { 1 }
         val paperWords = buildPaperWords(sentences)
+        val stagedTargets = if (story != null) {
+            StagedDictationEngine.selectAllTargetWordsForStory(story)
+                .take(MasteryConfig.DICTATION_TARGETS_PER_ROUND * 2)
+        } else emptyList()
 
         _uiState.update {
             it.copy(
                 story = story,
                 sentences = sentences,
                 replaysLeftByIndex = initialReplays,
-                paperWords = paperWords
+                paperWords = paperWords,
+                staged = StagedDictationState(
+                    targets = stagedTargets,
+                    isFinished = stagedTargets.isEmpty()
+                )
             )
         }
 
@@ -169,9 +189,7 @@ class DictationViewModel(
     }
 
     fun dismissTtsArabicNotice() {
-        viewModelScope.launch {
-            settingsDataStore.dismissTtsNotice()
-        }
+        viewModelScope.launch { settingsDataStore.dismissTtsNotice() }
     }
 
     fun speakWord(word: String) {
@@ -185,13 +203,235 @@ class DictationViewModel(
         }
     }
 
+    // --- P0-2 Staged Dictation ---
+    fun speakStagedSentence(target: DictationTargetWord) {
+        ttsEngine.stop()
+        audioPlayer.stop()
+        val slowActive = _uiState.value.slowMode
+        val ttsRate = if (slowActive) 0.72f else 1.0f
+        val bundledPath = if (hasExplicitDictationSentences) {
+            bundledContent.dictationAudio(textId, target.sentenceIndex)
+        } else {
+            bundledContent.sentenceAudio(textId, target.sentenceIndex)
+        }
+        if (bundledPath != null) {
+            audioPlayer.playAsset(
+                context = appContext,
+                assetPath = bundledPath,
+                speed = if (slowActive) BUNDLED_SLOW_SPEED else 1.0f,
+                onError = { ttsEngine.speakSentence(target.sentenceText, speechRate = ttsRate) }
+            )
+        } else {
+            ttsEngine.speakSentence(target.sentenceText, speechRate = ttsRate)
+        }
+    }
+
+    fun onStagedStage1Pick(option: String) {
+        onSessionUserActivity()
+        val target = _uiState.value.staged.currentTarget ?: return
+        evaluateStagedAttempt(target, option == target.correctSegment, option)
+    }
+
+    fun onStagedStage2PickTile(tileIndex: Int) {
+        onSessionUserActivity()
+        _uiState.update { st ->
+            val ds = st.staged
+            if (tileIndex in ds.stage2PickedIndices) st
+            else st.copy(staged = ds.copy(stage2PickedIndices = ds.stage2PickedIndices + tileIndex))
+        }
+    }
+
+    fun onStagedStage2RemovePicked(position: Int) {
+        onSessionUserActivity()
+        _uiState.update { st ->
+            val ds = st.staged
+            if (position !in ds.stage2PickedIndices.indices) st
+            else st.copy(
+                staged = ds.copy(
+                    stage2PickedIndices = ds.stage2PickedIndices.toMutableList().apply { removeAt(position) }
+                )
+            )
+        }
+    }
+
+    fun onStagedStage2Submit() {
+        onSessionUserActivity()
+        val ds = _uiState.value.staged
+        val target = ds.currentTarget ?: return
+        val assembled = ds.stage2PickedIndices.joinToString("") { idx ->
+            target.stage2ShuffledTiles.getOrElse(idx) { "" }
+        }
+        evaluateStagedAttempt(
+            target,
+            StagedDictationEngine.checkTargetWordSpelling(target.cleanWord, assembled),
+            assembled
+        )
+    }
+
+    fun onStagedStage3Key(ch: String) {
+        onSessionUserActivity()
+        _uiState.update { st ->
+            val ds = st.staged
+            if (ds.stage3Typed.length >= 24) st
+            else st.copy(staged = ds.copy(stage3Typed = ds.stage3Typed + ch))
+        }
+    }
+
+    fun onStagedStage3Backspace() {
+        onSessionUserActivity()
+        _uiState.update { st ->
+            val ds = st.staged
+            if (ds.stage3Typed.isEmpty()) st
+            else st.copy(staged = ds.copy(stage3Typed = ds.stage3Typed.dropLast(1)))
+        }
+    }
+
+    fun onStagedStage3Clear() {
+        onSessionUserActivity()
+        _uiState.update { st ->
+            st.copy(staged = st.staged.copy(stage3Typed = ""))
+        }
+    }
+
+    fun onStagedStage3Submit() {
+        onSessionUserActivity()
+        val ds = _uiState.value.staged
+        val target = ds.currentTarget ?: return
+        evaluateStagedAttempt(
+            target,
+            StagedDictationEngine.checkTargetWordSpelling(target.cleanWord, ds.stage3Typed),
+            ds.stage3Typed
+        )
+    }
+
+    private fun evaluateStagedAttempt(
+        target: DictationTargetWord,
+        isCorrect: Boolean,
+        typedValue: String
+    ) {
+        val ds = _uiState.value.staged
+        if (isCorrect) {
+            _uiState.update {
+                it.copy(
+                    staged = ds.copy(
+                        feedback = StagedFeedback.Correct(target.cleanWord),
+                        correctCount = ds.correctCount + 1
+                    )
+                )
+            }
+        } else {
+            viewModelScope.launch {
+                repository.logDictationMistake(
+                    textId = textId,
+                    mode = mode,
+                    inputMethod = DictationInputMethod.STAGED,
+                    expectedWord = target.cleanWord,
+                    typedWord = typedValue.ifBlank { "—" },
+                    category = target.category
+                )
+            }
+            val feedback = if (!ds.retryUsedForCurrentStage) {
+                StagedFeedback.RetryOnce(target.cleanWord, target.category.ruleAr)
+            } else {
+                StagedFeedback.MoveOnAfterRetry(target.cleanWord, target.category.ruleAr)
+            }
+            _uiState.update { it.copy(staged = ds.copy(feedback = feedback)) }
+        }
+    }
+
+    fun onStagedRetry() {
+        _uiState.update { st ->
+            st.copy(
+                staged = st.staged.copy(
+                    stage2PickedIndices = emptyList(),
+                    stage3Typed = "",
+                    retryUsedForCurrentStage = true,
+                    feedback = null
+                )
+            )
+        }
+    }
+
+    fun onStagedAdvance() {
+        val ds = _uiState.value.staged
+        val nextStage = ds.currentStage.nextStage()
+        if (nextStage != null) {
+            _uiState.update {
+                it.copy(
+                    staged = ds.copy(
+                        currentStage = nextStage,
+                        stage2PickedIndices = emptyList(),
+                        stage3Typed = "",
+                        retryUsedForCurrentStage = false,
+                        feedback = null
+                    )
+                )
+            }
+        } else {
+            val nextWordIdx = ds.currentTargetIndex + 1
+            if (nextWordIdx < ds.targets.size) {
+                _uiState.update {
+                    it.copy(
+                        staged = ds.copy(
+                            currentTargetIndex = nextWordIdx,
+                            currentStage = DictationStage.CHOOSE_LETTER,
+                            stage2PickedIndices = emptyList(),
+                            stage3Typed = "",
+                            retryUsedForCurrentStage = false,
+                            feedback = null
+                        )
+                    )
+                }
+            } else {
+                viewModelScope.launch {
+                    repository.recordDictationModePassed(textId, mode)
+                    val newRounds = repository.incrementDailyRounds(1)
+                    val todaySec = repository.getTodaySecondsSnapshot()
+                    val settings = settingsDataStore.settingsFlow.first()
+                    val showBreak = PracticeGoalLogic.shouldShowMovementBreak(newRounds)
+                    val showCap = !showBreak &&
+                        !_uiState.value.softCapBypassed &&
+                        PracticeGoalLogic.shouldShowDailySoftCap(newRounds, settings.dailyGoalRounds, todaySec)
+                    _uiState.update {
+                        it.copy(
+                            staged = ds.copy(isFinished = true, feedback = null),
+                            isSessionFinished = true,
+                            todayRoundsAfterCompletion = newRounds,
+                            showMovementBreak = showBreak,
+                            showDailySoftCap = showCap
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissMovementBreak() {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val todaySec = repository.getTodaySecondsSnapshot()
+            val showCap = !state.softCapBypassed &&
+                PracticeGoalLogic.shouldShowDailySoftCap(
+                    state.todayRoundsAfterCompletion,
+                    state.settings.dailyGoalRounds,
+                    todaySec
+                )
+            _uiState.update { it.copy(showMovementBreak = false, showDailySoftCap = showCap) }
+        }
+    }
+
+    fun continuePastSoftCap() {
+        _uiState.update { it.copy(showDailySoftCap = false, softCapBypassed = true) }
+    }
+
+    // --- Legacy Advanced Screen / Paper Dictation ---
     fun updateTypedText(text: String) {
         onSessionUserActivity()
         _uiState.update { it.copy(typedText = text) }
     }
 
     fun toggleSlowMode() {
-        if (mode == DictationMode.TEST) return
+        if (mode == DictationMode.TEST && inputMethod != DictationInputMethod.STAGED) return
         val nextSlow = !_uiState.value.slowMode
         _uiState.update { it.copy(slowMode = nextSlow) }
         audioPlayer.setSpeed(if (nextSlow) BUNDLED_SLOW_SPEED else 1.0f)
@@ -217,8 +457,6 @@ class DictationViewModel(
                     it.copy(hasPlayedInitialByIndex = it.hasPlayedInitialByIndex + state.currentIndex)
                 }
             }
-        } else if (isReplay && state.mode == DictationMode.OBSERVED && !state.isObservedReady) {
-            // Allow listening anytime in non-test modes
         }
 
         ttsEngine.stop()
@@ -237,9 +475,7 @@ class DictationViewModel(
                 context = appContext,
                 assetPath = bundledPath,
                 speed = speed,
-                onError = {
-                    ttsEngine.speakSentence(sentence, speechRate = ttsRate)
-                }
+                onError = { ttsEngine.speakSentence(sentence, speechRate = ttsRate) }
             )
         } else {
             ttsEngine.speakSentence(sentence, speechRate = ttsRate)
@@ -283,7 +519,6 @@ class DictationViewModel(
             val updatedList = state.checkedItems.filterNot { it.sentenceIndex == state.currentIndex } + logged
 
             if (state.mode == DictationMode.TEST) {
-                // In TEST mode, hide results until all sentences are finished
                 val nextIdx = state.currentIndex + 1
                 if (nextIdx >= state.sentences.size) {
                     finishScreenSession(updatedList)
@@ -314,9 +549,7 @@ class DictationViewModel(
         val state = _uiState.value
         val nextIdx = state.currentIndex + 1
         if (nextIdx >= state.sentences.size) {
-            viewModelScope.launch {
-                finishScreenSession(state.checkedItems)
-            }
+            viewModelScope.launch { finishScreenSession(state.checkedItems) }
         } else {
             _uiState.update {
                 it.copy(
@@ -331,6 +564,7 @@ class DictationViewModel(
 
     private suspend fun finishScreenSession(items: List<LoggedDictationItem>) {
         repository.recordDictationModePassed(textId, mode)
+        repository.incrementDailyRounds(1)
         _uiState.update {
             it.copy(
                 checkedItems = items,
@@ -346,31 +580,35 @@ class DictationViewModel(
         val targetItem = state.checkedItems.firstOrNull { it.sentenceIndex == sentenceIndex } ?: return
         val mistakeId = targetItem.mistakeIdByPosition[wordPosition]
         val updatedResults = targetItem.results.map { r ->
-            if (r.position == wordPosition && !r.isCorrect) {
-                r.copy(isCorrect = true, wasOverridden = true)
-            } else r
+            if (r.position == wordPosition && !r.isCorrect) r.copy(isCorrect = true, wasOverridden = true) else r
         }
         val updatedItem = targetItem.copy(results = updatedResults)
         val updatedList = state.checkedItems.map { if (it.sentenceIndex == sentenceIndex) updatedItem else it }
         val updatedCurrent = if (state.currentSentenceChecked?.sentenceIndex == sentenceIndex) updatedItem else state.currentSentenceChecked
 
-        _uiState.update {
-            it.copy(checkedItems = updatedList, currentSentenceChecked = updatedCurrent)
-        }
+        _uiState.update { it.copy(checkedItems = updatedList, currentSentenceChecked = updatedCurrent) }
 
         if (mistakeId != null) {
-            viewModelScope.launch {
-                repository.overrideDictationMistake(mistakeId)
-            }
+            viewModelScope.launch { repository.overrideDictationMistake(mistakeId) }
         }
     }
 
-    // --- Paper mode ---
+    // --- Paper mode (with P0-4 immediate photo deletion after grading) ---
     fun setShowCameraCapture(show: Boolean) {
         _uiState.update { it.copy(showCameraCapture = show) }
     }
 
+    private fun deletePaperPhotoNow(file: File?) {
+        if (file != null && file.exists()) {
+            runCatching { file.delete() }
+        }
+    }
+
     fun onPaperPhotoCaptured(file: File) {
+        val previous = _uiState.value.paperPhotoFile
+        if (previous != null && previous.absolutePath != file.absolutePath) {
+            deletePaperPhotoNow(previous)
+        }
         _uiState.update {
             it.copy(
                 paperPhotoFile = file,
@@ -388,7 +626,6 @@ class DictationViewModel(
 
         viewModelScope.launch {
             if (target.isMarkedWrong) {
-                // Override back to correct
                 target.mistakeId?.let { repository.overrideDictationMistake(it) }
                 val updated = words.map {
                     if (it.position == position) it.copy(isMarkedWrong = false, mistakeId = null) else it
@@ -464,9 +701,12 @@ class DictationViewModel(
     }
 
     fun finishPaperSession() {
+        // P0-4 Privacy: delete paper dictation photo immediately right after grading
+        deletePaperPhotoNow(_uiState.value.paperPhotoFile)
         viewModelScope.launch {
             repository.recordDictationModePassed(textId, mode)
-            _uiState.update { it.copy(isSessionFinished = true) }
+            repository.incrementDailyRounds(1)
+            _uiState.update { it.copy(paperPhotoFile = null, isSessionFinished = true) }
         }
     }
 
@@ -487,7 +727,6 @@ class DictationViewModel(
                     _uiState.update { it.copy(coachFeedback = msg.takeIf { s -> s.isNotBlank() }) }
                 }
                 .onFailure {
-                    // Silent fallback on failure
                     _uiState.update { it.copy(coachFeedback = null) }
                 }
         }
@@ -495,8 +734,11 @@ class DictationViewModel(
 
     override fun onCleared() {
         onSessionPaused()
+        deletePaperPhotoNow(_uiState.value.paperPhotoFile)
         super.onCleared()
         wordSpeaker.stop()
+        audioPlayer.stop()
+        ttsEngine.stop()
     }
 
     companion object {

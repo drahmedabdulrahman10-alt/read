@@ -23,6 +23,7 @@ import com.example.domain.model.DictationMode
 import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.PracticeDay
 import com.example.domain.model.SpeechEngineMode
+import com.example.domain.practice.ErrorPatternItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -48,6 +49,7 @@ data class ParentUiState(
     val last7Days: List<DayPracticeUi> = emptyList(),
     val last14Days: List<DayPracticeUi> = emptyList(),
     val readingSummaries: List<ReadingSessionSummaryEntity> = emptyList(),
+    val errorPatterns: List<ErrorPatternItem> = emptyList(),
     val categoryBreakdowns: List<CategoryBreakdownItem> = emptyList(),
     val wordBank: List<WordBankEntity> = emptyList(),
     val totalOverrides: Int = 0,
@@ -102,9 +104,13 @@ class ParentViewModel(
         smartSummaryState,
         aiProvider.resolvedModels,
         aiProvider.ttsQuotaState,
-        combine(repository.observeLast7DaysPractice(), notificationPermissionDenied) { d, n -> d to n }
-    ) { connTest, smartSummary, resolved, ttsQuota, (days7, notifDenied) ->
-        AuxBundle(connTest, smartSummary, resolved, ttsQuota, days7, notifDenied)
+        combine(
+            repository.observeLast7DaysPractice(),
+            notificationPermissionDenied,
+            repository.observeErrorPatterns()
+        ) { d, n, p -> Triple(d, n, p) }
+    ) { connTest, smartSummary, resolved, ttsQuota, (days7, notifDenied, patterns) ->
+        AuxBundle(connTest, smartSummary, resolved, ttsQuota, days7, notifDenied, patterns)
     }
 
     val uiState: StateFlow<ParentUiState> = combine(
@@ -148,6 +154,7 @@ class ParentViewModel(
             last7Days = aux.last7Days,
             last14Days = data.days,
             readingSummaries = data.summaries,
+            errorPatterns = aux.errorPatterns,
             categoryBreakdowns = groupedMistakes,
             wordBank = data.bank,
             totalOverrides = data.overrides,
@@ -362,9 +369,27 @@ class ParentViewModel(
         }
     }
 
-    fun setDailyGoalMinutes(minutes: Int) {
+    fun setDailyGoalRounds(rounds: Int) {
         viewModelScope.launch {
-            settingsDataStore.setDailyGoalMinutes(minutes)
+            settingsDataStore.setDailyGoalRounds(rounds)
+        }
+    }
+
+    fun setAdvancedDictationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setAdvancedDictationEnabled(enabled)
+        }
+    }
+
+    fun setKeepDiagnosticRecordings(keep: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setKeepDiagnosticRecordings(keep)
+            repository.cleanupPrivacyMedia(keepDiagnosticRecordings = keep)
+            statusMessage.value = if (keep) {
+                "تم تفعيل الاحتفاظ بالتسجيلات للتشخيص لمدة 7 أيام ثم تُحذَف تلقائيًا."
+            } else {
+                "تم إيقاف الاحتفاظ بالتسجيلات وحذف جميع الملفات الصوتية المخزّنة فورًا."
+            }
         }
     }
 
@@ -413,14 +438,14 @@ class ParentViewModel(
                 notificationPermissionDenied.value = true
                 return@launch
             }
-            val todayMinutes = repository.getTodayMinutesSnapshot()
-            if (todayMinutes >= settings.dailyGoalMinutes) {
-                statusMessage.value = "تحقّق الهدف اليومي بالفعل اليوم ($todayMinutes من ${settings.dailyGoalMinutes} د)، لذلك لا يظهر التذكير التلقائي عند اكتمال الهدف."
+            val todayRounds = repository.getTodayRoundsSnapshot()
+            if (todayRounds >= settings.dailyGoalRounds) {
+                statusMessage.value = "تحقّق الهدف اليومي بالفعل اليوم ($todayRounds من ${settings.dailyGoalRounds} جولات)، لذلك لا يظهر التذكير التلقائي عند اكتمال الهدف."
             } else {
                 val shown = ReminderNotificationHelper.showDailyReminderNotification(
                     context = appContext,
-                    todayMinutes = todayMinutes,
-                    dailyGoalMinutes = settings.dailyGoalMinutes
+                    todayRounds = todayRounds,
+                    dailyGoalRounds = settings.dailyGoalRounds
                 )
                 statusMessage.value = if (shown) {
                     "أُرسل إشعار التذكير التجريبي الآن — يمكنك سحب شريط الإشعارات والضغط عليه."
@@ -441,7 +466,8 @@ class ParentViewModel(
         val resolvedMap: Map<String, ResolvedModelUsage>,
         val ttsQuota: GeminiTtsQuotaState,
         val last7Days: List<DayPracticeUi>,
-        val notifDenied: Boolean
+        val notifDenied: Boolean,
+        val errorPatterns: List<ErrorPatternItem>
     )
 
     private data class CoreBundle(

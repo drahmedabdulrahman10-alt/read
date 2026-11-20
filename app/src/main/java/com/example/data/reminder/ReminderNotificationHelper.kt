@@ -50,15 +50,15 @@ object ReminderNotificationHelper {
     @SuppressLint("MissingPermission")
     fun showDailyReminderNotification(
         context: Context,
-        todayMinutes: Int,
-        dailyGoalMinutes: Int
+        todayRounds: Int,
+        dailyGoalRounds: Int
     ): Boolean {
         if (!hasNotificationPermission(context)) return false
         ensureChannelCreated(context)
 
-        val bodyText = PracticeGoalLogic.formatRemainingMinutesNotificationText(
-            todayMinutes = todayMinutes,
-            dailyGoalMinutes = dailyGoalMinutes
+        val bodyText = PracticeGoalLogic.formatRemainingRoundsNotificationText(
+            todayRounds = todayRounds,
+            dailyGoalRounds = dailyGoalRounds
         )
 
         val openAppIntent = Intent(context, MainActivity::class.java).apply {

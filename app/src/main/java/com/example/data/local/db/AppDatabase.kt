@@ -56,6 +56,12 @@ interface ReadingAttemptLogDao {
     @Query("SELECT COALESCE(SUM(overriddenCount), 0) FROM reading_attempt_logs")
     fun observeTotalReadingOverrides(): Flow<Int>
 
+    @Query("UPDATE reading_attempt_logs SET wavFileName = NULL WHERE wavFileName IS NOT NULL")
+    suspend fun clearAllWavFileNames()
+
+    @Query("UPDATE reading_attempt_logs SET wavFileName = NULL WHERE wavFileName IS NOT NULL AND timestamp < :cutoffTimestamp")
+    suspend fun clearWavFileNamesOlderThan(cutoffTimestamp: Long)
+
     @Query("DELETE FROM reading_attempt_logs")
     suspend fun clearAll()
 }
@@ -135,7 +141,7 @@ interface DailyPracticeDao {
         WordBankEntity::class,
         DailyPracticeEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -157,6 +163,17 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                 db.execSQL(
                     "ALTER TABLE `daily_practice` ADD COLUMN `lastUpdatedMillis` INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `text_progress` ADD COLUMN `completedRoundsCsv` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `daily_practice` ADD COLUMN `roundsCompleted` INTEGER NOT NULL DEFAULT 0"
                 )
             }
         }

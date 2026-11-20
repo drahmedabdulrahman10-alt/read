@@ -87,6 +87,8 @@ import com.example.domain.model.DictationInputMethod
 import com.example.domain.model.DictationMode
 import com.example.domain.model.DictationResult
 import com.example.domain.reading.ArabicTextUtils
+import com.example.ui.components.DailySoftCapScreen
+import com.example.ui.components.MovementBreakScreen
 import com.example.ui.components.PermissionRationaleCard
 import com.example.ui.components.PracticeSessionLifecycleTracker
 import com.example.ui.components.TtsArabicNoticeCard
@@ -116,6 +118,19 @@ fun DictationSessionScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    if (state.showMovementBreak) {
+        MovementBreakScreen(onDoneOrSkip = { viewModel.dismissMovementBreak() })
+        return
+    }
+    if (state.showDailySoftCap) {
+        DailySoftCapScreen(
+            todayRounds = state.todayRoundsAfterCompletion,
+            onGoHome = onBack,
+            onContinueAnyway = { viewModel.continuePastSoftCap() }
+        )
+        return
+    }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -225,47 +240,102 @@ fun DictationSessionScreen(
                     )
                 }
 
-                if (state.inputMethod == DictationInputMethod.SCREEN) {
-                    ScreenDictationContent(
-                        state = state,
-                        onSpeak = { isReplay -> viewModel.speakCurrentSentence(isReplay) },
-                        onTapWord = { word -> viewModel.speakWord(word) },
-                        onToggleSlow = { viewModel.toggleSlowMode() },
-                        onObservedReady = { viewModel.markObservedReady() },
-                        onTypedChange = { viewModel.updateTypedText(it) },
-                        onSubmitSentence = { viewModel.submitCurrentScreenSentence() },
-                        onNextSentence = { viewModel.goToNextScreenSentence() },
-                        onOverrideWord = { sIdx, wPos -> viewModel.overrideScreenWord(sIdx, wPos) },
-                        onBack = onBack
-                    )
-                } else {
-                    PaperDictationContent(
-                        state = state,
-                        hasCameraPermission = hasCameraPermission,
-                        onSpeak = { isReplay -> viewModel.speakCurrentSentence(isReplay) },
-                        onTapWord = { word -> viewModel.speakWord(word) },
-                        onToggleSlow = { viewModel.toggleSlowMode() },
-                        onObservedReady = { viewModel.markObservedReady() },
-                        onNextAudioSentence = { viewModel.goToNextScreenSentence() },
-                        onOpenCamera = {
-                            if (hasCameraPermission) {
-                                viewModel.setShowCameraCapture(true)
-                            } else {
-                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                when (state.inputMethod) {
+                    DictationInputMethod.STAGED -> {
+                        if (state.isSessionFinished || state.staged.isFinished) {
+                            Surface(
+                                color = CalmGreenContainer,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "أحسنت! اكتمل الإملاء المرحلي",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = CalmGreen
+                                    )
+                                    Text(
+                                        text = "تدرّبتَ على ${state.staged.targets.size} كلمات عبر المراحل الثلاث.",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = DeepNavy
+                                    )
+                                }
                             }
-                        },
-                        onPickPhoto = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            Button(
+                                onClick = onBack,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp)
+                            ) {
+                                Text("العودة إلى المسار")
+                            }
+                        } else {
+                            StagedDictationPanel(
+                                state = state.staged,
+                                textSizeSp = state.settings.storyTextSizeSp,
+                                slowMode = state.slowMode,
+                                onSpeakSentence = { viewModel.speakStagedSentence(it) },
+                                onSpeakWord = { viewModel.speakWord(it) },
+                                onToggleSlow = { viewModel.toggleSlowMode() },
+                                onStage1Pick = { viewModel.onStagedStage1Pick(it) },
+                                onStage2PickTile = { viewModel.onStagedStage2PickTile(it) },
+                                onStage2RemovePicked = { viewModel.onStagedStage2RemovePicked(it) },
+                                onStage2Submit = { viewModel.onStagedStage2Submit() },
+                                onStage3Key = { viewModel.onStagedStage3Key(it) },
+                                onStage3Backspace = { viewModel.onStagedStage3Backspace() },
+                                onStage3Clear = { viewModel.onStagedStage3Clear() },
+                                onStage3Submit = { viewModel.onStagedStage3Submit() },
+                                onRetryStage = { viewModel.onStagedRetry() },
+                                onAdvance = { viewModel.onStagedAdvance() }
                             )
-                        },
-                        onToggleWordWrong = { pos -> viewModel.togglePaperWordWrong(pos) },
-                        onRequestAiSuggestions = { viewModel.requestPaperAiSuggestions() },
-                        onAcceptSuggestion = { viewModel.acceptPaperSuggestion(it) },
-                        onRejectSuggestion = { viewModel.rejectPaperSuggestion(it) },
-                        onFinishPaper = { viewModel.finishPaperSession() },
-                        onBack = onBack
-                    )
+                        }
+                    }
+                    DictationInputMethod.SCREEN -> {
+                        ScreenDictationContent(
+                            state = state,
+                            onSpeak = { isReplay -> viewModel.speakCurrentSentence(isReplay) },
+                            onTapWord = { word -> viewModel.speakWord(word) },
+                            onToggleSlow = { viewModel.toggleSlowMode() },
+                            onObservedReady = { viewModel.markObservedReady() },
+                            onTypedChange = { viewModel.updateTypedText(it) },
+                            onSubmitSentence = { viewModel.submitCurrentScreenSentence() },
+                            onNextSentence = { viewModel.goToNextScreenSentence() },
+                            onOverrideWord = { sIdx, wPos -> viewModel.overrideScreenWord(sIdx, wPos) },
+                            onBack = onBack
+                        )
+                    }
+                    DictationInputMethod.PAPER -> {
+                        PaperDictationContent(
+                            state = state,
+                            hasCameraPermission = hasCameraPermission,
+                            onSpeak = { isReplay -> viewModel.speakCurrentSentence(isReplay) },
+                            onTapWord = { word -> viewModel.speakWord(word) },
+                            onToggleSlow = { viewModel.toggleSlowMode() },
+                            onObservedReady = { viewModel.markObservedReady() },
+                            onNextAudioSentence = { viewModel.goToNextScreenSentence() },
+                            onOpenCamera = {
+                                if (hasCameraPermission) {
+                                    viewModel.setShowCameraCapture(true)
+                                } else {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            },
+                            onPickPhoto = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onToggleWordWrong = { pos -> viewModel.togglePaperWordWrong(pos) },
+                            onRequestAiSuggestions = { viewModel.requestPaperAiSuggestions() },
+                            onAcceptSuggestion = { viewModel.acceptPaperSuggestion(it) },
+                            onRejectSuggestion = { viewModel.rejectPaperSuggestion(it) },
+                            onFinishPaper = { viewModel.finishPaperSession() },
+                            onBack = onBack
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(24.dp))
             }
