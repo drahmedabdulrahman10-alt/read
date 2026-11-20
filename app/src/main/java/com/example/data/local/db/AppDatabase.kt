@@ -141,7 +141,7 @@ interface DailyPracticeDao {
         WordBankEntity::class,
         DailyPracticeEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -174,6 +174,20 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                 db.execSQL(
                     "ALTER TABLE `daily_practice` ADD COLUMN `roundsCompleted` INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `text_progress` ADD COLUMN `passedByHuman` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `reading_attempt_logs` ADD COLUMN `isHumanGraded` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `reading_session_summaries` ADD COLUMN `isHumanGraded` INTEGER NOT NULL DEFAULT 0"
                 )
             }
         }

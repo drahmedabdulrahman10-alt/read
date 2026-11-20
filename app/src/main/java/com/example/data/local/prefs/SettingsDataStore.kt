@@ -12,6 +12,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.MasteryConfig
 import com.example.domain.model.PracticeDay
+import com.example.domain.model.ReadingListenerDefaultPreference
+import com.example.domain.model.ReadingListenerMode
 import com.example.domain.model.SpeechEngineMode
 import com.example.domain.practice.PracticeGoalLogic
 import kotlinx.coroutines.flow.Flow
@@ -37,7 +39,9 @@ data class AppSettings(
     val reminderHour: Int = MasteryConfig.DEFAULT_REMINDER_HOUR,
     val reminderMinute: Int = MasteryConfig.DEFAULT_REMINDER_MINUTE,
     val advancedDictationEnabled: Boolean = false,
-    val keepDiagnosticRecordings: Boolean = false
+    val keepDiagnosticRecordings: Boolean = false,
+    val readingListenerDefault: ReadingListenerDefaultPreference = ReadingListenerDefaultPreference.ASK_EVERY_TIME,
+    val lastReadingListenerMode: ReadingListenerMode? = null
 )
 
 class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
@@ -67,6 +71,8 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
         val REMINDER_MINUTE = intPreferencesKey("reminder_minute")
         val ADVANCED_DICTATION_ENABLED = booleanPreferencesKey("advanced_dictation_enabled")
         val KEEP_DIAGNOSTIC_RECORDINGS = booleanPreferencesKey("keep_diagnostic_recordings")
+        val READING_LISTENER_DEFAULT = stringPreferencesKey("reading_listener_default")
+        val LAST_READING_LISTENER_MODE = stringPreferencesKey("last_reading_listener_mode")
     }
 
     val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
@@ -139,7 +145,12 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
             reminderHour = (prefs[Keys.REMINDER_HOUR] ?: MasteryConfig.DEFAULT_REMINDER_HOUR).coerceIn(0, 23),
             reminderMinute = (prefs[Keys.REMINDER_MINUTE] ?: MasteryConfig.DEFAULT_REMINDER_MINUTE).coerceIn(0, 59),
             advancedDictationEnabled = prefs[Keys.ADVANCED_DICTATION_ENABLED] ?: false,
-            keepDiagnosticRecordings = prefs[Keys.KEEP_DIAGNOSTIC_RECORDINGS] ?: false
+            keepDiagnosticRecordings = prefs[Keys.KEEP_DIAGNOSTIC_RECORDINGS] ?: false,
+            readingListenerDefault = prefs[Keys.READING_LISTENER_DEFAULT]
+                ?.let { name -> ReadingListenerDefaultPreference.entries.firstOrNull { it.name == name } }
+                ?: ReadingListenerDefaultPreference.ASK_EVERY_TIME,
+            lastReadingListenerMode = prefs[Keys.LAST_READING_LISTENER_MODE]
+                ?.let { name -> ReadingListenerMode.entries.firstOrNull { it.name == name } }
         )
     }
 
@@ -269,6 +280,18 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
     suspend fun setKeepDiagnosticRecordings(keep: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.KEEP_DIAGNOSTIC_RECORDINGS] = keep
+        }
+    }
+
+    suspend fun setReadingListenerDefault(preference: ReadingListenerDefaultPreference) {
+        dataStore.edit { prefs ->
+            prefs[Keys.READING_LISTENER_DEFAULT] = preference.name
+        }
+    }
+
+    suspend fun setLastReadingListenerMode(mode: ReadingListenerMode) {
+        dataStore.edit { prefs ->
+            prefs[Keys.LAST_READING_LISTENER_MODE] = mode.name
         }
     }
 

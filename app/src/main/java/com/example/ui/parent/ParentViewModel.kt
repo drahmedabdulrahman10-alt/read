@@ -22,6 +22,7 @@ import com.example.domain.model.DictationCategory
 import com.example.domain.model.DictationMode
 import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.PracticeDay
+import com.example.domain.model.ReadingListenerDefaultPreference
 import com.example.domain.model.SpeechEngineMode
 import com.example.domain.practice.ErrorPatternItem
 import kotlinx.coroutines.CancellationException
@@ -39,6 +40,15 @@ data class CategoryBreakdownItem(
     val examples: List<String>
 )
 
+data class RecentReadingSessionUi(
+    val id: Long,
+    val timestamp: Long,
+    val storyTitle: String,
+    val accuracy: Float,
+    val wcpm: Float,
+    val isHumanGraded: Boolean
+)
+
 data class ParentUiState(
     val isUnlocked: Boolean = false,
     val isPinSet: Boolean = false,
@@ -49,6 +59,8 @@ data class ParentUiState(
     val last7Days: List<DayPracticeUi> = emptyList(),
     val last14Days: List<DayPracticeUi> = emptyList(),
     val readingSummaries: List<ReadingSessionSummaryEntity> = emptyList(),
+    val recentReadingSessions: List<RecentReadingSessionUi> = emptyList(),
+    val humanPassedStoryTitles: List<String> = emptyList(),
     val errorPatterns: List<ErrorPatternItem> = emptyList(),
     val categoryBreakdowns: List<CategoryBreakdownItem> = emptyList(),
     val wordBank: List<WordBankEntity> = emptyList(),
@@ -144,6 +156,24 @@ class ParentViewModel(
             }
             .sortedByDescending { it.count }
 
+        val titlesById = repository.allTexts.associate { it.id to it.title }
+        val recentSessions = data.summaries
+            .takeLast(8)
+            .reversed()
+            .map { s ->
+                RecentReadingSessionUi(
+                    id = s.id,
+                    timestamp = s.timestamp,
+                    storyTitle = titlesById[s.textId] ?: s.textId,
+                    accuracy = s.accuracy,
+                    wcpm = s.wcpm,
+                    isHumanGraded = s.isHumanGraded
+                )
+            }
+        val humanPassedTitles = repository.allTexts
+            .filter { progressMap[it.id]?.passedReading == true && progressMap[it.id]?.passedByHuman == true }
+            .map { it.title }
+
         ParentUiState(
             isUnlocked = core.unlocked,
             isPinSet = core.settings.isPinSet,
@@ -154,6 +184,8 @@ class ParentViewModel(
             last7Days = aux.last7Days,
             last14Days = data.days,
             readingSummaries = data.summaries,
+            recentReadingSessions = recentSessions,
+            humanPassedStoryTitles = humanPassedTitles,
             errorPatterns = aux.errorPatterns,
             categoryBreakdowns = groupedMistakes,
             wordBank = data.bank,
@@ -339,6 +371,12 @@ class ParentViewModel(
     fun setEngineMode(mode: SpeechEngineMode) {
         viewModelScope.launch {
             settingsDataStore.setEngineMode(mode)
+        }
+    }
+
+    fun setReadingListenerDefault(preference: ReadingListenerDefaultPreference) {
+        viewModelScope.launch {
+            settingsDataStore.setReadingListenerDefault(preference)
         }
     }
 

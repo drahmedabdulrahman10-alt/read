@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ai.GeminiFullDiagnosticsReport
 import com.example.domain.model.WordStatus
+import com.example.domain.reading.HUMAN_EVALUATION_LABEL_AR
 import com.example.ui.theme.CalmAmber
 import com.example.ui.theme.CalmAmberContainer
 import com.example.ui.theme.CalmGreen
@@ -191,11 +192,32 @@ fun LabScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "محاولة #${attempt.id} · ${attempt.engineMode}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = LearnerBlue
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "محاولة #${attempt.id} · ${attempt.engineMode}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (attempt.isHumanGraded) CalmGreen else LearnerBlue
+                                    )
+                                    if (attempt.isHumanGraded) {
+                                        Surface(
+                                            color = CalmGreenContainer,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, CalmGreen.copy(alpha = 0.4f)),
+                                            modifier = Modifier.testTag("lab_human_badge_${attempt.id}")
+                                        ) {
+                                            Text(
+                                                text = HUMAN_EVALUATION_LABEL_AR,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = CalmGreen,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = "${attempt.durationMs / 1000.0} ث · ${dateFormat.format(Date(attempt.timestamp))}",
                                     style = MaterialTheme.typography.labelSmall,
@@ -298,10 +320,13 @@ fun LabScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (attempt.hasPlayableAudio && !attempt.wavFileName.isNullOrBlank()) {
-                                        "WAV: ${attempt.wavFileName}"
-                                    } else {
-                                        "الصوت: محذوف تلقائيًا (حماية الخصوصية)"
+                                    text = when {
+                                        attempt.isHumanGraded ->
+                                            "$HUMAN_EVALUATION_LABEL_AR — بدون ميكروفون أو تسجيل صوتي"
+                                        attempt.hasPlayableAudio && !attempt.wavFileName.isNullOrBlank() ->
+                                            "WAV: ${attempt.wavFileName}"
+                                        else ->
+                                            "الصوت: محذوف تلقائيًا (حماية الخصوصية)"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MutedNavy,

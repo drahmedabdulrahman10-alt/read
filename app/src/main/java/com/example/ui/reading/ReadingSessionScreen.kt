@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
@@ -41,6 +43,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -49,6 +52,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -69,9 +73,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.domain.model.ReadingListenerMode
 import com.example.domain.model.WordResult
 import com.example.domain.model.WordStatus
 import com.example.domain.reading.ArabicTextUtils
+import com.example.domain.reading.HUMAN_EVALUATION_LABEL_AR
+import com.example.domain.reading.tokenizeSentenceForHumanGrading
 import com.example.ui.components.DailySoftCapScreen
 import com.example.ui.components.MovementBreakScreen
 import com.example.ui.components.PermissionRationaleCard
@@ -250,7 +257,14 @@ fun ReadingSessionScreen(
                             hasMicPermission = hasMicPermission,
                             micDenied = micDenied,
                             onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                            onSelectListenerMode = { viewModel.selectListenerMode(it) },
+                            onOpenListenerModeChooser = { viewModel.openListenerModeChooser() },
                             onTapWord = { viewModel.speakWord(it) },
+                            onToggleHumanWordFlag = { viewModel.toggleHumanWordFlag(it) },
+                            onToggleHumanTapToHear = { viewModel.toggleHumanTapToHearWord() },
+                            onPlayCurrentSentenceOffline = { viewModel.playCurrentReadSentenceOffline() },
+                            onConfirmHumanSentence = { viewModel.confirmHumanSentence() },
+                            onRetryHumanSentence = { viewModel.retryHumanSentence() },
                             onSelectSentence = { viewModel.selectSentenceToRead(it) },
                             onStartListening = { viewModel.startSentenceRecording() },
                             onFinishListening = { viewModel.finishSentenceRecording() },
@@ -265,6 +279,9 @@ fun ReadingSessionScreen(
                             onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                             onHearWord = { viewModel.speakWord(it) },
                             onOverrideWord = { sId, pos -> viewModel.overrideWordAsCorrect(sId, pos) },
+                            onMarkHumanRetryWordCorrect = { sId, pos ->
+                                viewModel.markHumanRetryWordCorrect(sId, pos)
+                            },
                             onRetryAiFeedback = { sId -> viewModel.retrySentenceAiFeedback(sId) },
                             onStartRetryWrong = { viewModel.startRetryWrongWords() },
                             onFinishRetryWrong = { viewModel.finishRetryWrongWords() },
@@ -291,6 +308,9 @@ fun ReadingSessionScreen(
                             state = state,
                             onSelectAnswer = { qIdx, oIdx -> viewModel.selectAnswer(qIdx, oIdx) },
                             onRetryCoach = { viewModel.retryCoachFeedback() },
+                            onHumanPassLesson = { viewModel.confirmHumanLessonPass() },
+                            onHumanDeferLesson = { viewModel.deferHumanLessonForLater() },
+                            onHearWord = { viewModel.speakWord(it) },
                             onNextRound = { viewModel.startNextRoundInStory() },
                             onDone = onBack
                         )
@@ -733,6 +753,163 @@ private fun ListenStepContent(
     }
 }
 
+@Composable
+private fun ReadingListenerModeCard(
+    activeMode: ReadingListenerMode,
+    showFullChooser: Boolean,
+    preselectedDueToMic: Boolean,
+    onSelectMode: (ReadingListenerMode) -> Unit,
+    onExpandChooser: () -> Unit
+) {
+    if (!showFullChooser) {
+        Surface(
+            color = WarmSurface,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, WarmBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("reading_mode_compact_bar")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (activeMode == ReadingListenerMode.HUMAN) Icons.Filled.People else Icons.Filled.Mic,
+                        contentDescription = null,
+                        tint = if (activeMode == ReadingListenerMode.HUMAN) CalmGreen else LearnerBlue,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "وضع الاستماع: ${activeMode.labelAr}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = DeepNavy
+                    )
+                }
+                TextButton(
+                    onClick = onExpandChooser,
+                    modifier = Modifier.testTag("reading_mode_change_button")
+                ) {
+                    Text("تغيير")
+                }
+            }
+        }
+        return
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reading_mode_chooser_card"),
+        colors = CardDefaults.cardColors(containerColor = WarmSurface),
+        border = BorderStroke(1.dp, WarmBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "كيف تقرأ الآن؟",
+                style = MaterialTheme.typography.titleMedium,
+                color = DeepNavy,
+                fontWeight = FontWeight.SemiBold
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val appSelected = activeMode == ReadingListenerMode.APP
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (appSelected) LearnerBlueContainer else WarmOffWhite,
+                    border = BorderStroke(
+                        if (appSelected) 2.dp else 1.dp,
+                        if (appSelected) LearnerBlue else WarmBorder
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelectMode(ReadingListenerMode.APP) }
+                        .testTag("reading_mode_app_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Mic,
+                            contentDescription = null,
+                            tint = if (appSelected) LearnerBlue else MutedNavy,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = ReadingListenerMode.APP.labelAr,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = if (appSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (appSelected) LearnerBlue else DeepNavy
+                        )
+                    }
+                }
+
+                val humanSelected = activeMode == ReadingListenerMode.HUMAN
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (humanSelected) CalmGreenContainer else WarmOffWhite,
+                    border = BorderStroke(
+                        if (humanSelected) 2.dp else 1.dp,
+                        if (humanSelected) CalmGreen else WarmBorder
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelectMode(ReadingListenerMode.HUMAN) }
+                        .testTag("reading_mode_human_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.People,
+                            contentDescription = null,
+                            tint = if (humanSelected) CalmGreen else MutedNavy,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = ReadingListenerMode.HUMAN.labelAr,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = if (humanSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (humanSelected) CalmGreen else DeepNavy
+                        )
+                    }
+                }
+            }
+            if (preselectedDueToMic && activeMode == ReadingListenerMode.HUMAN) {
+                Text(
+                    text = "تم اختيار «مستمع بجانبي» تلقائيًا لعدم توفّر إذن الميكروفون أو التعرّف الصوتي حاليًا.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedNavy
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReadStepContent(
@@ -740,7 +917,14 @@ private fun ReadStepContent(
     hasMicPermission: Boolean,
     micDenied: Boolean,
     onRequestMic: () -> Unit,
+    onSelectListenerMode: (ReadingListenerMode) -> Unit,
+    onOpenListenerModeChooser: () -> Unit,
     onTapWord: (String) -> Unit,
+    onToggleHumanWordFlag: (Int) -> Unit,
+    onToggleHumanTapToHear: () -> Unit,
+    onPlayCurrentSentenceOffline: () -> Unit,
+    onConfirmHumanSentence: () -> Unit,
+    onRetryHumanSentence: () -> Unit,
     onSelectSentence: (Int) -> Unit,
     onStartListening: () -> Unit,
     onFinishListening: () -> Unit,
@@ -752,6 +936,30 @@ private fun ReadStepContent(
     val currentSentence = state.roundSentences.getOrNull(state.readSentenceIdx) ?: return
     val textSizeSp = state.settings.storyTextSizeSp
     val currentAttempt = state.sentenceAttempts.firstOrNull { it.sentenceId == currentSentence.id }
+
+    ReadingListenerModeCard(
+        activeMode = state.activeListenerMode,
+        showFullChooser = state.showListenerModeChooser,
+        preselectedDueToMic = state.listenerModePreselectedDueToMic,
+        onSelectMode = onSelectListenerMode,
+        onExpandChooser = onOpenListenerModeChooser
+    )
+
+    if (state.isHumanListenerMode) {
+        HumanListenerReadStepContent(
+            state = state,
+            currentSentence = currentSentence,
+            textSizeSp = textSizeSp,
+            onSelectSentence = onSelectSentence,
+            onPlaySentenceOffline = onPlayCurrentSentenceOffline,
+            onToggleTapToHear = onToggleHumanTapToHear,
+            onTapWordToHear = onTapWord,
+            onToggleWordFlag = onToggleHumanWordFlag,
+            onConfirmSentence = onConfirmHumanSentence,
+            onRetrySentence = onRetryHumanSentence
+        )
+        return
+    }
 
     if (!hasMicPermission) {
         PermissionRationaleCard(
@@ -972,6 +1180,235 @@ private fun ReadStepContent(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun HumanListenerReadStepContent(
+    state: ReadingUiState,
+    currentSentence: com.example.domain.model.SentenceItem,
+    textSizeSp: Float,
+    onSelectSentence: (Int) -> Unit,
+    onPlaySentenceOffline: () -> Unit,
+    onToggleTapToHear: () -> Unit,
+    onTapWordToHear: (String) -> Unit,
+    onToggleWordFlag: (Int) -> Unit,
+    onConfirmSentence: () -> Unit,
+    onRetrySentence: () -> Unit
+) {
+    val words = remember(currentSentence.text) {
+        tokenizeSentenceForHumanGrading(currentSentence.text)
+    }
+
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        state.roundSentences.forEachIndexed { idx, s ->
+            val attempted = state.sentenceAttempts.any { it.sentenceId == s.id }
+            FilterChip(
+                selected = idx == state.readSentenceIdx,
+                onClick = { onSelectSentence(idx) },
+                label = { Text(if (attempted) "جملة ${idx + 1} ✓" else "جملة ${idx + 1}") }
+            )
+        }
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("human_sentence_card"),
+        colors = CardDefaults.cardColors(containerColor = WarmSurface),
+        border = BorderStroke(1.dp, WarmBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onPlaySentenceOffline,
+                    modifier = Modifier.testTag("human_listen_sentence_button")
+                ) {
+                    Icon(
+                        imageVector = if (state.isPlayingReadSentence) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (state.isPlayingReadSentence) "إيقاف" else "استمع أولًا")
+                }
+
+                FilterChip(
+                    selected = state.humanTapToHearWord,
+                    onClick = onToggleTapToHear,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text("سماع كلمة") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = LearnerBlueContainer,
+                        selectedLabelColor = LearnerBlue
+                    ),
+                    modifier = Modifier.testTag("human_tap_to_hear_chip")
+                )
+            }
+
+            Text(
+                text = if (state.humanTapToHearWord) {
+                    "اضغط على أي كلمة لسماع نطقها، ثم أوقف «سماع كلمة» لتحديد الكلمات التي تحتاج تدريبًا:"
+                } else {
+                    "يقرأ المتعلّم بصوت مسموع. يضغط المستمع على أي كلمة تعثّر فيها لتحديدها (بحد أقصى كلمتان):"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MutedNavy
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                words.forEachIndexed { idx, w ->
+                    val isSpeaking = isWordCurrentlySpeaking(w, state.speakingWord)
+                    val isFlagged = idx in state.humanFlaggedPositions
+                    val bg = when {
+                        isSpeaking -> LearnerBlueContainer
+                        isFlagged -> CalmAmberContainer
+                        else -> WarmOffWhite
+                    }
+                    val borderColor = when {
+                        isSpeaking -> LearnerBlue
+                        isFlagged -> CalmAmber
+                        else -> WarmBorder
+                    }
+                    val textColor = when {
+                        isSpeaking -> LearnerBlue
+                        isFlagged -> CalmAmber
+                        else -> DeepNavy
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = bg,
+                        border = BorderStroke(
+                            if (isSpeaking || isFlagged) 2.dp else 1.dp,
+                            borderColor
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                if (state.humanTapToHearWord) {
+                                    onTapWordToHear(w)
+                                } else {
+                                    onToggleWordFlag(idx)
+                                }
+                            }
+                            .testTag("human_word_$idx")
+                    ) {
+                        Text(
+                            text = w,
+                            fontFamily = StoryArabicFontFamily,
+                            fontSize = textSizeSp.sp,
+                            lineHeight = (textSizeSp * 1.85f).sp,
+                            color = textColor,
+                            fontWeight = if (isSpeaking || isFlagged) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (state.humanFlaggedPositions.isNotEmpty()) {
+                    Text(
+                        text = "لنتدرّب عليها (${state.humanFlaggedPositions.size}/2)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = CalmAmber,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                } else {
+                    Text(
+                        text = "لم تُحدَّد كلمات للتدريب بعد",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = CalmGreen
+                    )
+                }
+            }
+
+            if (state.humanMaxFlaggedNotice) {
+                Surface(
+                    color = CalmAmberContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CalmAmber.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "الحد الأقصى كلمتان للتدريب في الجملة الواحدة — اضغط على كلمة محدّدة لإلغائها.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = DeepNavy,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            if (state.humanRetrySentenceNotice) {
+                Surface(
+                    color = LearnerBlueContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "لا بأس — اقرأ الجملة مرة أخرى بهدوء.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = DeepNavy,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    Button(
+        onClick = onConfirmSentence,
+        colors = ButtonDefaults.buttonColors(containerColor = CalmGreen),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(58.dp)
+            .testTag("human_sentence_correct_button")
+    ) {
+        Text(
+            text = "قرأها صحيحة ✓",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+    }
+
+    OutlinedButton(
+        onClick = onRetrySentence,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .testTag("human_sentence_retry_button")
+    ) {
+        Icon(imageVector = Icons.Filled.Refresh, contentDescription = null)
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = "يعيد الجملة",
+            style = MaterialTheme.typography.titleMedium
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun SentenceResultWordsFlow(
     words: List<WordResult>,
     speakingWord: String?,
@@ -1031,6 +1468,7 @@ private fun CorrectStepContent(
     onRequestMic: () -> Unit,
     onHearWord: (String) -> Unit,
     onOverrideWord: (String, Int) -> Unit,
+    onMarkHumanRetryWordCorrect: (String, Int) -> Unit,
     onRetryAiFeedback: (String) -> Unit,
     onStartRetryWrong: () -> Unit,
     onFinishRetryWrong: () -> Unit,
@@ -1130,7 +1568,23 @@ private fun CorrectStepContent(
             color = DeepNavy
         )
 
-        if (hasMicPermission) {
+        if (state.isHumanListenerMode) {
+            Surface(
+                color = WarmSurface,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, WarmBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("human_correct_step_hint")
+            ) {
+                Text(
+                    text = "تدرّب مع المتعلّم على هذه الكلمات بصوت مسموع، ثم اضغط «قرأها صحيحة ✓» لكل كلمة أتقنها.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = DeepNavy,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+        } else if (hasMicPermission) {
             MicCaptureControls(
                 isListening = state.isRetryingWrongWords,
                 isMicReady = state.isMicReady,
@@ -1203,11 +1657,19 @@ private fun CorrectStepContent(
                             Text("اسمعها")
                         }
                         Button(
-                            onClick = { onOverrideWord(sentenceId, word.position) },
-                            colors = ButtonDefaults.buttonColors(containerColor = LearnerBlue),
+                            onClick = {
+                                if (state.isHumanListenerMode) {
+                                    onMarkHumanRetryWordCorrect(sentenceId, word.position)
+                                } else {
+                                    onOverrideWord(sentenceId, word.position)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (state.isHumanListenerMode) CalmGreen else LearnerBlue
+                            ),
                             modifier = Modifier.testTag("override_read_${word.position}")
                         ) {
-                            Text("قرأتُها صحيحة")
+                            Text(if (state.isHumanListenerMode) "قرأها صحيحة ✓" else "قرأتُها صحيحة")
                         }
                     }
                 }
@@ -1288,51 +1750,228 @@ private fun RoundDictationStepContent(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RoundFinishStepContent(
     state: ReadingUiState,
     onSelectAnswer: (Int, Int) -> Unit,
     onRetryCoach: () -> Unit,
+    onHumanPassLesson: () -> Unit,
+    onHumanDeferLesson: () -> Unit,
+    onHearWord: (String) -> Unit,
     onNextRound: () -> Unit,
     onDone: () -> Unit
 ) {
     val story = state.story ?: return
     val round = state.activeRound
     val isLastRound = round == null || round.roundIndex + 1 >= round.totalRounds
+    val isHumanFlow = state.usedHumanEvaluationInRound
 
-    Surface(
-        color = CalmGreenContainer,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, CalmGreen.copy(alpha = 0.45f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("round_complete_card")
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+    if (isHumanFlow && isLastRound) {
+        val totalWords = state.sentenceAttempts.sumOf { it.words.size }
+        val flaggedWords = state.sentenceAttempts
+            .flatMap { it.words }
+            .filter { it.status.isFlaggedForPractice && !it.wasOverridden }
+        val correctWords = (totalWords - flaggedWords.size).coerceAtLeast(0)
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("human_finish_summary_card"),
+            colors = CardDefaults.cardColors(containerColor = WarmSurface),
+            border = BorderStroke(1.dp, CalmGreen.copy(alpha = 0.45f))
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = CalmGreen)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "ملخّص نهاية القصة",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = DeepNavy,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Surface(
+                        color = CalmGreenContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, CalmGreen.copy(alpha = 0.4f))
+                    ) {
+                        Text(
+                            text = HUMAN_EVALUATION_LABEL_AR,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = CalmGreen,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
                 Text(
-                    text = if (round != null) {
-                        "أحسنت! أتممتَ الجولة ${round.roundIndex + 1} من ${round.totalRounds}"
+                    text = if (state.sentenceAttempts.isNotEmpty()) {
+                        "الجمل المقيّمة في هذه الجولة: ${state.sentenceAttempts.size} من ${state.roundSentences.size} · الكلمات الصحيحة: $correctWords من $totalWords"
                     } else {
-                        "أحسنت! أتممتَ الجولة بنجاح"
+                        "أنهيتَ جولة القصة بمساعدة مستمع بجانبك."
                     },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = CalmGreen,
-                    fontWeight = FontWeight.Bold
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = DeepNavy
+                )
+
+                if (flaggedWords.isNotEmpty()) {
+                    Text(
+                        text = "كلمات للتدريب (${flaggedWords.size}):",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = CalmAmber
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        flaggedWords.forEach { w ->
+                            Surface(
+                                color = CalmAmberContainer,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, CalmAmber.copy(alpha = 0.5f)),
+                                modifier = Modifier.clickable { onHearWord(w.expectedWord) }
+                            ) {
+                                Text(
+                                    text = w.expectedWord,
+                                    fontFamily = StoryArabicFontFamily,
+                                    fontSize = 20.sp,
+                                    color = CalmAmber,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "قراءة هادئة ومستقرة دون كلمات متعثّرة متبقّية.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CalmGreen
+                    )
+                }
+            }
+        }
+
+        when (state.humanLessonDecision) {
+            HumanLessonDecision.PENDING -> {
+                Button(
+                    onClick = onHumanPassLesson,
+                    colors = ButtonDefaults.buttonColors(containerColor = CalmGreen),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(60.dp)
+                        .testTag("human_pass_lesson_button")
+                ) {
+                    Icon(imageVector = Icons.Filled.CheckCircle, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "يجتاز الدرس",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onHumanDeferLesson,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("human_repeat_later_button")
+                ) {
+                    Text(
+                        text = "نعيد القصة لاحقًا",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+            }
+            HumanLessonDecision.PASSED -> {
+                Surface(
+                    color = CalmGreenContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, CalmGreen.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("human_decision_passed_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = CalmGreen)
+                        Text(
+                            text = "أحسنت! تم اعتماد اجتياز الدرس ($HUMAN_EVALUATION_LABEL_AR) ويُحتسب ضمن التقدّم وفتح المستوى التالي.",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = CalmGreen,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+            HumanLessonDecision.DEFERRED -> {
+                Surface(
+                    color = CalmAmberContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, CalmAmber.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("human_decision_deferred_banner")
+                ) {
+                    Text(
+                        text = "تم حفظ تدريب اليوم دون احتساب اجتياز الدرس — يمكنكم إعادة القصة لاحقًا بهدوء.",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = DeepNavy,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        }
+    } else {
+        Surface(
+            color = CalmGreenContainer,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, CalmGreen.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("round_complete_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = CalmGreen)
+                    Text(
+                        text = if (round != null) {
+                            "أحسنت! أتممتَ الجولة ${round.roundIndex + 1} من ${round.totalRounds}"
+                        } else {
+                            "أحسنت! أتممتَ الجولة بنجاح"
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = CalmGreen,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = if (isHumanFlow) {
+                        "تم حفظ تقدّمك ($HUMAN_EVALUATION_LABEL_AR). في نهاية الجولة الأخيرة ستتمكّن من اعتماد اجتياز الدرس."
+                    } else {
+                        "تم حفظ تقدّمك لهذه الجولة؛ يمكنك التوقّف الآن أو متابعة جولة أخرى."
+                    },
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = DeepNavy
                 )
             }
-            Text(
-                text = "تم حفظ تقدّمك لهذه الجولة؛ يمكنك التوقّف الآن أو متابعة جولة أخرى.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = DeepNavy
-            )
         }
     }
 
@@ -1417,7 +2056,7 @@ private fun RoundFinishStepContent(
         }
     }
 
-    if (state.settings.aiEnabled && state.settings.hasApiKey &&
+    if (!isHumanFlow && state.settings.aiEnabled && state.settings.hasApiKey &&
         (state.isLoadingCoach || !state.coachFeedback.isNullOrBlank() || !state.coachFeedbackError.isNullOrBlank())
     ) {
         Card(

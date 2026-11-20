@@ -12,7 +12,8 @@ data class TextProgressEntity(
     val bestWcpm: Float = 0f,
     val questionsAnswered: Int = 0,
     val passedDictationModesCsv: String = "",
-    @ColumnInfo(defaultValue = "") val completedRoundsCsv: String = ""
+    @ColumnInfo(defaultValue = "") val completedRoundsCsv: String = "",
+    @ColumnInfo(defaultValue = "0") val passedByHuman: Boolean = false
 )
 
 @Entity(tableName = "reading_attempt_logs")
@@ -32,7 +33,8 @@ data class ReadingAttemptLogEntity(
     val overriddenCount: Int,
     val overriddenWordsJson: String,
     val wavFileName: String?,
-    val engineNote: String? = null
+    val engineNote: String? = null,
+    @ColumnInfo(defaultValue = "0") val isHumanGraded: Boolean = false
 )
 
 @Entity(tableName = "reading_session_summaries")
@@ -42,7 +44,8 @@ data class ReadingSessionSummaryEntity(
     val textId: String,
     val readingNumber: Int,
     val accuracy: Float,
-    val wcpm: Float
+    val wcpm: Float,
+    @ColumnInfo(defaultValue = "0") val isHumanGraded: Boolean = false
 )
 
 @Entity(tableName = "dictation_mistakes")

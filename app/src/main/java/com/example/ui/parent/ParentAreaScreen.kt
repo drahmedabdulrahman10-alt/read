@@ -96,8 +96,10 @@ import com.example.data.reminder.ReminderNotificationHelper
 import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.MasteryConfig
 import com.example.domain.model.PracticeDay
+import com.example.domain.model.ReadingListenerDefaultPreference
 import com.example.domain.model.SpeechEngineMode
 import com.example.domain.practice.PracticeGoalLogic
+import com.example.domain.reading.HUMAN_EVALUATION_LABEL_AR
 import com.example.ui.components.BarDatum
 import com.example.ui.components.Last7DaysGoalBarChart
 import com.example.ui.components.SimpleBarChart
@@ -263,6 +265,7 @@ fun ParentAreaScreen(
                                 onSaveApiKey = { viewModel.saveApiKey(it) },
                                 onTestConnection = { viewModel.testConnection(it) },
                                 onSelectEngine = { viewModel.setEngineMode(it) },
+                                onSelectReadingListenerDefault = { viewModel.setReadingListenerDefault(it) },
                                 onSaveModels = { viewModel.saveModelsConfig(it) },
                                 onChangeTextSize = { viewModel.setStoryTextSize(it) },
                                 onResetProgress = { viewModel.resetProgress() },
@@ -578,6 +581,80 @@ private fun ParentOverviewContent(
         }
     )
 
+    if (state.recentReadingSessions.isNotEmpty() || state.humanPassedStoryTitles.isNotEmpty()) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("parent_recent_reading_sessions_card"),
+            colors = CardDefaults.cardColors(containerColor = WarmSurface),
+            border = BorderStroke(1.dp, WarmBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "آخر تقييمات القراءة",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = DeepNavy
+                )
+                if (state.humanPassedStoryTitles.isNotEmpty()) {
+                    Text(
+                        text = "قصص مجتازة ($HUMAN_EVALUATION_LABEL_AR): ${state.humanPassedStoryTitles.joinToString(" · ")}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CalmGreen
+                    )
+                }
+                state.recentReadingSessions.forEach { session ->
+                    Surface(
+                        color = WarmOffWhite,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, WarmBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = session.storyTitle,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = DeepNavy,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "الدقة: ${(session.accuracy * 100f).roundToInt()}%",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedNavy
+                                )
+                            }
+                            Surface(
+                                color = if (session.isHumanGraded) CalmGreenContainer else LearnerBlueContainer,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (session.isHumanGraded) CalmGreen.copy(alpha = 0.4f) else LearnerBlue.copy(alpha = 0.35f)
+                                )
+                            ) {
+                                Text(
+                                    text = if (session.isHumanGraded) HUMAN_EVALUATION_LABEL_AR else "تقييم التطبيق",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (session.isHumanGraded) CalmGreen else LearnerBlue,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Dictation mistakes grouped by category
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -721,6 +798,7 @@ private fun StatSummaryCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Suppress("DEPRECATION")
 @Composable
 private fun ParentSettingsContent(
@@ -740,6 +818,7 @@ private fun ParentSettingsContent(
     onSaveApiKey: (String) -> Unit,
     onTestConnection: (GeminiModelsConfig) -> Unit,
     onSelectEngine: (SpeechEngineMode) -> Unit,
+    onSelectReadingListenerDefault: (ReadingListenerDefaultPreference) -> Unit,
     onSaveModels: (GeminiModelsConfig) -> Unit,
     onChangeTextSize: (Float) -> Unit,
     onResetProgress: () -> Unit,
@@ -777,6 +856,49 @@ private fun ParentSettingsContent(
         onSelectReminderTime = onSelectReminderTime,
         onSendTestReminder = onSendTestReminder
     )
+
+    // Default Reading Listener Mode ("التطبيق يستمع" / "مستمع بجانبي" / "اسأل في كل مرة")
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reading_listener_default_card"),
+        colors = CardDefaults.cardColors(containerColor = WarmSurface),
+        border = BorderStroke(1.dp, WarmBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "وضع الاستماع الافتراضي للقراءة",
+                style = MaterialTheme.typography.titleMedium,
+                color = DeepNavy,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "اختر كيف تبدأ خطوة «اقرأ» افتراضيًا. وضع «مستمع بجانبي» يعمل بالكامل دون ميكروفون أو تسجيل أو ذكاء اصطناعي.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MutedNavy
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ReadingListenerDefaultPreference.entries.forEach { pref ->
+                    FilterChip(
+                        selected = state.settings.readingListenerDefault == pref,
+                        onClick = { onSelectReadingListenerDefault(pref) },
+                        label = { Text(pref.labelAr) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = LearnerBlueContainer,
+                            selectedLabelColor = LearnerBlue
+                        ),
+                        modifier = Modifier.testTag("reading_listener_default_${pref.name}")
+                    )
+                }
+            }
+        }
+    }
 
     // P0-2 & P0-4: Privacy & Advanced Dictation toggles
     Card(

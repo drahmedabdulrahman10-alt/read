@@ -23,6 +23,8 @@ import com.example.domain.model.WordStatus
 import com.example.domain.practice.ErrorPatternItem
 import com.example.domain.practice.ErrorPatternReportBuilder
 import com.example.domain.practice.PracticeGoalLogic
+import com.example.domain.reading.ENGINE_MODE_HUMAN
+import com.example.domain.reading.HUMAN_EVALUATION_LABEL_AR
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -60,7 +62,8 @@ data class LabAttemptExportItem(
     val overriddenCount: Int,
     val overriddenWords: List<String>,
     val wavFileName: String?,
-    val engineNote: String?
+    val engineNote: String?,
+    val isHumanGraded: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -264,6 +267,125 @@ class AppRepository(
         return incrementDailyRounds(count = 1, dateIsoOverride = dateIsoOverride)
     }
 
+    /**
+     * Saves an intermediate (non-final) round completed in human-listener mode ("مستمع بجانبي").
+     * Tracks completed round progress and daily rounds without prematurely passing the story.
+     */
+    suspend fun recordHumanStoryRoundCompleted(
+        textId: String,
+        roundIndex: Int,
+        totalRounds: Int,
+        accuracy: Float? = null,
+        wcpm: Float? = null,
+        dateIsoOverride: String? = null
+    ): Int {
+        val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
+        val completedSet = existing.completedRoundsCsv
+            .split(",")
+            .mapNotNull { it.trim().toIntOrNull() }
+            .toMutableSet()
+        completedSet.add(roundIndex)
+        val updatedBestAcc = if (accuracy != null) maxOf(existing.bestAccuracy, accuracy) else existing.bestAccuracy
+        val updatedBestWcpm = if (wcpm != null) maxOf(existing.bestWcpm, wcpm) else existing.bestWcpm
+        db.textProgressDao().upsert(
+            existing.copy(
+                bestAccuracy = updatedBestAcc,
+                bestWcpm = updatedBestWcpm,
+                completedRoundsCsv = completedSet.sorted().joinToString(",")
+            )
+        )
+        if (accuracy != null) {
+            db.readingSessionSummaryDao().insert(
+                ReadingSessionSummaryEntity(
+                    timestamp = System.currentTimeMillis(),
+                    textId = textId,
+                    readingNumber = roundIndex + 1,
+                    accuracy = accuracy,
+                    wcpm = wcpm ?: 0f,
+                    isHumanGraded = true
+                )
+            )
+        }
+        return incrementDailyRounds(count = 1, dateIsoOverride = dateIsoOverride)
+    }
+
+    /**
+     * Marks a story as passed via human listener decision ("يجتاز الدرس"), unlocking mastery and
+     * level progression identically to an AI/speech pass while flagging it as "تقييم مستمع".
+     */
+    suspend fun recordHumanStoryPass(
+        textId: String,
+        totalRounds: Int,
+        accuracy: Float = 1f,
+        wcpm: Float = 0f,
+        incrementRound: Boolean = true,
+        dateIsoOverride: String? = null
+    ): Int {
+        val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
+        val completedSet = existing.completedRoundsCsv
+            .split(",")
+            .mapNotNull { it.trim().toIntOrNull() }
+            .toMutableSet()
+        for (i in 0 until totalRounds.coerceAtLeast(1)) {
+            completedSet.add(i)
+        }
+        db.textProgressDao().upsert(
+            existing.copy(
+                passedReading = true,
+                passedByHuman = true,
+                bestAccuracy = maxOf(existing.bestAccuracy, accuracy.coerceIn(0f, 1f)),
+                bestWcpm = maxOf(existing.bestWcpm, wcpm.coerceAtLeast(0f)),
+                completedRoundsCsv = completedSet.sorted().joinToString(",")
+            )
+        )
+        db.readingSessionSummaryDao().insert(
+            ReadingSessionSummaryEntity(
+                timestamp = System.currentTimeMillis(),
+                textId = textId,
+                readingNumber = totalRounds.coerceAtLeast(1),
+                accuracy = accuracy.coerceIn(0f, 1f),
+                wcpm = wcpm.coerceAtLeast(0f),
+                isHumanGraded = true
+            )
+        )
+        return if (incrementRound) {
+            incrementDailyRounds(count = 1, dateIsoOverride = dateIsoOverride)
+        } else {
+            getTodayRoundsSnapshot()
+        }
+    }
+
+    /**
+     * Records that the human listener chose "نعيد القصة لاحقًا": does NOT mark the story as passed,
+     * while still logging the human-graded session summary and counting the practice round towards
+     * today's daily goal.
+     */
+    suspend fun recordHumanStoryDeferred(
+        textId: String,
+        accuracy: Float? = null,
+        wcpm: Float? = null,
+        incrementRound: Boolean = true,
+        dateIsoOverride: String? = null
+    ): Int {
+        if (accuracy != null) {
+            db.readingSessionSummaryDao().insert(
+                ReadingSessionSummaryEntity(
+                    timestamp = System.currentTimeMillis(),
+                    textId = textId,
+                    readingNumber = 1,
+                    accuracy = accuracy.coerceIn(0f, 1f),
+                    wcpm = (wcpm ?: 0f).coerceAtLeast(0f),
+                    isHumanGraded = true
+                )
+            )
+        }
+        return if (incrementRound) {
+            incrementDailyRounds(count = 1, dateIsoOverride = dateIsoOverride)
+        } else {
+            getTodayRoundsSnapshot()
+        }
+    }
+
     suspend fun cleanupPrivacyMedia(
         keepDiagnosticRecordings: Boolean,
         nowMillis: Long = System.currentTimeMillis()
@@ -357,7 +479,40 @@ class AppRepository(
                 overriddenCount = 0,
                 overriddenWordsJson = strAdapter.toJson(emptyList()),
                 wavFileName = wavFileName,
-                engineNote = engineNote
+                engineNote = engineNote,
+                isHumanGraded = false
+            )
+        )
+    }
+
+    suspend fun logHumanReadingAttempt(
+        textId: String,
+        sentenceId: String,
+        expectedSentence: String,
+        wordResults: List<WordResult>,
+        durationMs: Long,
+        engineNote: String? = HUMAN_EVALUATION_LABEL_AR
+    ): Long {
+        val wordAdapter = moshi.adapter<List<WordResult>>(wordResultListType)
+        val strAdapter = moshi.adapter<List<String>>(stringListType)
+        return db.readingAttemptLogDao().insert(
+            ReadingAttemptLogEntity(
+                timestamp = System.currentTimeMillis(),
+                textId = textId,
+                sentenceId = sentenceId,
+                expectedSentence = expectedSentence,
+                engineMode = ENGINE_MODE_HUMAN,
+                deviceTranscript = null,
+                geminiTranscript = null,
+                alternativesJson = strAdapter.toJson(emptyList()),
+                perWordResultJson = wordAdapter.toJson(wordResults),
+                extraWordsJson = strAdapter.toJson(emptyList()),
+                durationMs = durationMs.coerceAtLeast(1000L),
+                overriddenCount = 0,
+                overriddenWordsJson = strAdapter.toJson(emptyList()),
+                wavFileName = null,
+                engineNote = engineNote?.takeIf { it.isNotBlank() } ?: HUMAN_EVALUATION_LABEL_AR,
+                isHumanGraded = true
             )
         )
     }
@@ -403,7 +558,8 @@ class AppRepository(
         textId: String,
         readingNumber: Int,
         accuracy: Float,
-        wcpm: Float
+        wcpm: Float,
+        isHumanGraded: Boolean = false
     ) {
         db.readingSessionSummaryDao().insert(
             ReadingSessionSummaryEntity(
@@ -411,14 +567,16 @@ class AppRepository(
                 textId = textId,
                 readingNumber = readingNumber,
                 accuracy = accuracy,
-                wcpm = wcpm
+                wcpm = wcpm,
+                isHumanGraded = isHumanGraded
             )
         )
         val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
         val bestAcc = maxOf(existing.bestAccuracy, accuracy)
         val bestWcpm = maxOf(existing.bestWcpm, wcpm)
-        val passed = bestAcc >= MasteryConfig.PASS_ACCURACY_THRESHOLD &&
-            existing.questionsAnswered >= MasteryConfig.REQUIRED_QUESTIONS_ANSWERED
+        val passed = existing.passedReading ||
+            (bestAcc >= MasteryConfig.PASS_ACCURACY_THRESHOLD &&
+                existing.questionsAnswered >= MasteryConfig.REQUIRED_QUESTIONS_ANSWERED)
         db.textProgressDao().upsert(
             existing.copy(
                 bestAccuracy = bestAcc,
@@ -431,8 +589,9 @@ class AppRepository(
     suspend fun recordQuestionsAnswered(textId: String, answeredCount: Int) {
         val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
         val updatedCount = maxOf(existing.questionsAnswered, answeredCount)
-        val passed = existing.bestAccuracy >= MasteryConfig.PASS_ACCURACY_THRESHOLD &&
-            updatedCount >= MasteryConfig.REQUIRED_QUESTIONS_ANSWERED
+        val passed = existing.passedReading ||
+            (existing.bestAccuracy >= MasteryConfig.PASS_ACCURACY_THRESHOLD &&
+                updatedCount >= MasteryConfig.REQUIRED_QUESTIONS_ANSWERED)
         db.textProgressDao().upsert(
             existing.copy(
                 questionsAnswered = updatedCount,
@@ -550,7 +709,8 @@ class AppRepository(
                 overriddenCount = row.overriddenCount,
                 overriddenWords = decodeStringList(row.overriddenWordsJson),
                 wavFileName = row.wavFileName,
-                engineNote = row.engineNote
+                engineNote = row.engineNote,
+                isHumanGraded = row.isHumanGraded || row.engineMode == ENGINE_MODE_HUMAN
             )
         }
         val payload = LabExportPayload(
@@ -629,7 +789,9 @@ class AppRepository(
                 val avgAcc = (recentSummaries.map { it.accuracy }.average() * 100).toInt()
                 val bestAcc = ((recentSummaries.maxOfOrNull { it.accuracy } ?: 0f) * 100).toInt()
                 val bestWcpm = (recentSummaries.maxOfOrNull { it.wcpm } ?: 0f).toInt()
-                appendLine("- جلسات القراءة المكتملة: ${recentSummaries.size} جلسات، متوسط الدقة $avgAcc%، أفضل دقة $bestAcc%، أعلى سرعة $bestWcpm كلمة/دقيقة.")
+                val humanCount = recentSummaries.count { it.isHumanGraded }
+                val humanNote = if (humanCount > 0) " (منها $humanCount $HUMAN_EVALUATION_LABEL_AR)" else ""
+                appendLine("- جلسات القراءة المكتملة: ${recentSummaries.size} جلسات$humanNote، متوسط الدقة $avgAcc%، أفضل دقة $bestAcc%، أعلى سرعة $bestWcpm كلمة/دقيقة.")
             } else if (totalWordsChecked > 0) {
                 val acc = (totalWordsCorrect * 100) / totalWordsChecked
                 appendLine("- محاولات القراءة: قُرئت $totalWordsChecked كلمة بدقة إجمالية $acc%.")

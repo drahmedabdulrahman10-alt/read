@@ -33,6 +33,7 @@ class WordSpeaker(
     fun speak(
         rawWord: String,
         scope: CoroutineScope,
+        allowAi: Boolean = true,
         onBeforePlay: () -> Unit = {}
     ) {
         val clean = ArabicTextUtils.cleanWordForSpeech(rawWord)
@@ -55,7 +56,7 @@ class WordSpeaker(
             val tapStartMs = System.currentTimeMillis()
             try {
                 val settings = settingsDataStore.settingsFlow.first()
-                val aiReady = settings.hasApiKey && settings.aiEnabled
+                val aiReady = allowAi && settings.hasApiKey && settings.aiEnabled
                 var playedWithGemini = false
 
                 if (aiReady) {

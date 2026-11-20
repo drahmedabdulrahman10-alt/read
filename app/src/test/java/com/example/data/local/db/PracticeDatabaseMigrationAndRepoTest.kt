@@ -24,10 +24,15 @@ import com.example.domain.model.DictationInputMethod
 import com.example.domain.model.DictationMode
 import com.example.domain.model.PracticeDay
 import com.example.domain.model.PracticeSessionType
+import com.example.domain.model.ReadingListenerDefaultPreference
+import com.example.domain.model.ReadingListenerMode
 import com.example.domain.model.SpeechEngineMode
 import com.example.domain.model.WordResult
 import com.example.domain.model.WordStatus
 import com.example.domain.practice.ErrorPatternReportBuilder
+import com.example.domain.reading.ENGINE_MODE_HUMAN
+import com.example.domain.reading.HUMAN_EVALUATION_LABEL_AR
+import com.example.domain.reading.buildHumanGradedWordResults
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -100,7 +105,11 @@ class PracticeDatabaseMigrationAndRepoTest {
             AppDatabase::class.java,
             dbFile.absolutePath
         )
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+            .addMigrations(
+                AppDatabase.MIGRATION_1_2,
+                AppDatabase.MIGRATION_2_3,
+                AppDatabase.MIGRATION_3_4
+            )
             .allowMainThreadQueries()
             .build()
 
@@ -108,6 +117,7 @@ class PracticeDatabaseMigrationAndRepoTest {
             val progress = migratedDb.textProgressDao().getById("level1_goal")
             assertNotNull(progress)
             assertTrue(progress!!.passedReading)
+            assertFalse(progress.passedByHuman)
             assertEquals("COPIED,OBSERVED", progress.passedDictationModesCsv)
             assertEquals("", progress.completedRoundsCsv)
 
@@ -170,6 +180,8 @@ class PracticeDatabaseMigrationAndRepoTest {
         assertEquals(3, initial.dailyGoalRounds)
         assertEquals(false, initial.advancedDictationEnabled)
         assertEquals(false, initial.keepDiagnosticRecordings)
+        assertEquals(ReadingListenerDefaultPreference.ASK_EVERY_TIME, initial.readingListenerDefault)
+        assertNull(initial.lastReadingListenerMode)
         assertEquals(PracticeDay.ALL_DAYS, initial.practiceDays)
         assertEquals(false, initial.reminderEnabled)
         assertEquals(17, initial.reminderHour)
@@ -181,7 +193,7 @@ class PracticeDatabaseMigrationAndRepoTest {
         store.setDailyGoalMinutes(5)
         assertEquals(2, store.settingsFlow.first().dailyGoalRounds)
 
-        // Explicit rounds + parent settings
+        // Explicit rounds + parent settings + human listener mode preferences
         val chosenDays = setOf(PracticeDay.SATURDAY, PracticeDay.MONDAY, PracticeDay.WEDNESDAY)
         store.setDailyGoalRounds(5)
         store.setPracticeDays(chosenDays)
@@ -189,6 +201,8 @@ class PracticeDatabaseMigrationAndRepoTest {
         store.setReminderEnabled(true)
         store.setAdvancedDictationEnabled(true)
         store.setKeepDiagnosticRecordings(true)
+        store.setReadingListenerDefault(ReadingListenerDefaultPreference.HUMAN)
+        store.setLastReadingListenerMode(ReadingListenerMode.HUMAN)
 
         val updated: AppSettings = store.settingsFlow.first()
         assertEquals(5, updated.dailyGoalRounds)
@@ -198,6 +212,14 @@ class PracticeDatabaseMigrationAndRepoTest {
         assertEquals(30, updated.reminderMinute)
         assertEquals(true, updated.advancedDictationEnabled)
         assertEquals(true, updated.keepDiagnosticRecordings)
+        assertEquals(ReadingListenerDefaultPreference.HUMAN, updated.readingListenerDefault)
+        assertEquals(ReadingListenerMode.HUMAN, updated.lastReadingListenerMode)
+
+        store.setReadingListenerDefault(ReadingListenerDefaultPreference.APP)
+        store.setLastReadingListenerMode(ReadingListenerMode.APP)
+        val updated2 = store.settingsFlow.first()
+        assertEquals(ReadingListenerDefaultPreference.APP, updated2.readingListenerDefault)
+        assertEquals(ReadingListenerMode.APP, updated2.lastReadingListenerMode)
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val shadowAlarm = Shadows.shadowOf(alarmManager)
@@ -346,6 +368,141 @@ class PracticeDatabaseMigrationAndRepoTest {
             assertTrue("Expected حذف الكلمات الصغيرة in $titles", "حذف الكلمات الصغيرة" in titles)
         } finally {
             inMemoryDb.close()
+        }
+    }
+
+    @Test
+    fun `Room MIGRATION_3_4 preserves v3 rows and human pass unlocks next level identically to AI pass`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbFile = tempFolder.newFile("v3_to_v4_human_listener.db")
+        if (dbFile.exists()) dbFile.delete()
+
+        val rawV3 = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        try {
+            rawV3.execSQL(
+                "CREATE TABLE IF NOT EXISTS `text_progress` (`textId` TEXT NOT NULL, `passedReading` INTEGER NOT NULL, `bestAccuracy` REAL NOT NULL, `bestWcpm` REAL NOT NULL, `questionsAnswered` INTEGER NOT NULL, `passedDictationModesCsv` TEXT NOT NULL, `completedRoundsCsv` TEXT NOT NULL DEFAULT '', PRIMARY KEY(`textId`))"
+            )
+            rawV3.execSQL(
+                "CREATE TABLE IF NOT EXISTS `reading_attempt_logs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestamp` INTEGER NOT NULL, `textId` TEXT NOT NULL, `sentenceId` TEXT NOT NULL, `expectedSentence` TEXT NOT NULL, `engineMode` TEXT NOT NULL, `deviceTranscript` TEXT, `geminiTranscript` TEXT, `alternativesJson` TEXT NOT NULL, `perWordResultJson` TEXT NOT NULL, `extraWordsJson` TEXT NOT NULL, `durationMs` INTEGER NOT NULL, `overriddenCount` INTEGER NOT NULL, `overriddenWordsJson` TEXT NOT NULL, `wavFileName` TEXT, `engineNote` TEXT)"
+            )
+            rawV3.execSQL(
+                "CREATE TABLE IF NOT EXISTS `reading_session_summaries` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestamp` INTEGER NOT NULL, `textId` TEXT NOT NULL, `readingNumber` INTEGER NOT NULL, `accuracy` REAL NOT NULL, `wcpm` REAL NOT NULL)"
+            )
+            rawV3.execSQL(
+                "CREATE TABLE IF NOT EXISTS `dictation_mistakes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestamp` INTEGER NOT NULL, `textId` TEXT NOT NULL, `mode` TEXT NOT NULL, `inputMethod` TEXT NOT NULL, `expectedWord` TEXT NOT NULL, `typedWord` TEXT NOT NULL, `categoryName` TEXT NOT NULL, `wasOverridden` INTEGER NOT NULL)"
+            )
+            rawV3.execSQL(
+                "CREATE TABLE IF NOT EXISTS `word_bank` (`word` TEXT NOT NULL, `correctForm` TEXT NOT NULL, `source` TEXT NOT NULL, `categoryName` TEXT NOT NULL, `wrongCount` INTEGER NOT NULL, `lastSeenTimestamp` INTEGER NOT NULL, PRIMARY KEY(`word`))"
+            )
+            rawV3.execSQL(
+                "CREATE TABLE IF NOT EXISTS `daily_practice` (`dateIso` TEXT NOT NULL, `secondsPractised` INTEGER NOT NULL, `readingSeconds` INTEGER NOT NULL DEFAULT 0, `dictationSeconds` INTEGER NOT NULL DEFAULT 0, `lastUpdatedMillis` INTEGER NOT NULL DEFAULT 0, `roundsCompleted` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`dateIso`))"
+            )
+
+            // Seed one existing v3 AI-passed story + attempt + summary
+            rawV3.execSQL(
+                "INSERT INTO `text_progress` VALUES ('level1_goal', 1, 0.94, 42.0, 2, '', '0,1')"
+            )
+            rawV3.execSQL(
+                "INSERT INTO `reading_attempt_logs` VALUES (1, 1700000000000, 'level1_goal', 's1', 'ذَهَبَ سَامِي إِلَى المَلْعَبِ.', 'DEVICE', 'ذهب سامي الى الملعب', NULL, '[]', '[]', '[]', 4000, 0, '[]', NULL, NULL)"
+            )
+            rawV3.execSQL(
+                "INSERT INTO `reading_session_summaries` VALUES (1, 1700000000000, 'level1_goal', 1, 0.94, 42.0)"
+            )
+            rawV3.version = 3
+        } finally {
+            rawV3.close()
+        }
+
+        val migratedDb = Room.databaseBuilder(
+            context,
+            AppDatabase::class.java,
+            dbFile.absolutePath
+        )
+            .addMigrations(AppDatabase.MIGRATION_3_4)
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            // Existing v3 rows default new human flags to false
+            val existingProgress = migratedDb.textProgressDao().getById("level1_goal")!!
+            assertTrue(existingProgress.passedReading)
+            assertFalse(existingProgress.passedByHuman)
+
+            val existingAttempt = migratedDb.readingAttemptLogDao().getById(1L)!!
+            assertEquals("DEVICE", existingAttempt.engineMode)
+            assertFalse(existingAttempt.isHumanGraded)
+
+            val existingSummaries = migratedDb.readingSessionSummaryDao().observeAll().first()
+            assertEquals(1, existingSummaries.size)
+            assertFalse(existingSummaries.first().isHumanGraded)
+
+            val seedRepo = SeedRepository(context)
+            val repo = AppRepository(context, migratedDb, seedRepo)
+            val level1Texts = seedRepo.getTextsForLevel(1)
+            assertEquals(6, level1Texts.size)
+
+            // Log a human-graded sentence attempt and verify engineMode = "HUMAN" and isHumanGraded = true
+            val humanWords = buildHumanGradedWordResults("ذَهَبَ سَامِي إِلَى المَلْعَبِ.", setOf(3))
+            val humanAttemptId = repo.logHumanReadingAttempt(
+                textId = "level1_cycling",
+                sentenceId = "s1",
+                expectedSentence = "ذَهَبَ سَامِي إِلَى المَلْعَبِ.",
+                wordResults = humanWords,
+                durationMs = 5_000L
+            )
+            val savedHumanAttempt = migratedDb.readingAttemptLogDao().getById(humanAttemptId)!!
+            assertEquals(ENGINE_MODE_HUMAN, savedHumanAttempt.engineMode)
+            assertTrue(savedHumanAttempt.isHumanGraded)
+            assertNull(savedHumanAttempt.wavFileName)
+            assertNull(savedHumanAttempt.deviceTranscript)
+            assertNull(savedHumanAttempt.geminiTranscript)
+            assertEquals(HUMAN_EVALUATION_LABEL_AR, savedHumanAttempt.engineNote)
+
+            // Deferred human decision ("نعيد القصة لاحقًا") must NOT pass the story, but counts daily round
+            val roundsAfterDefer = repo.recordHumanStoryDeferred(
+                textId = "level1_cycling",
+                accuracy = 0.75f,
+                wcpm = 24f,
+                dateIsoOverride = "2026-11-20"
+            )
+            assertEquals(1, roundsAfterDefer)
+            val cyclingAfterDefer = migratedDb.textProgressDao().getById("level1_cycling")
+            assertFalse(cyclingAfterDefer?.passedReading == true)
+            assertEquals(setOf(1), repo.observeUnlockedLevels().first())
+
+            // Pass the remaining 5 Level 1 stories via human listener decision ("يجتاز الدرس")
+            val remainingLevel1 = level1Texts.filter { it.id != "level1_goal" }
+            remainingLevel1.forEach { story ->
+                repo.recordHumanStoryPass(
+                    textId = story.id,
+                    totalRounds = 2,
+                    accuracy = 0.80f, // Even below 90% auto threshold, explicit human pass unlocks mastery!
+                    wcpm = 30f,
+                    dateIsoOverride = "2026-11-20"
+                )
+            }
+
+            // Answering comprehension questions afterwards must NOT revoke the human pass
+            repo.recordQuestionsAnswered("level1_cycling", 1)
+
+            val cyclingAfterPass = migratedDb.textProgressDao().getById("level1_cycling")!!
+            assertTrue(cyclingAfterPass.passedReading)
+            assertTrue(cyclingAfterPass.passedByHuman)
+            assertEquals("0,1", cyclingAfterPass.completedRoundsCsv)
+
+            // Level 2 is now unlocked identically to an AI pass!
+            val unlockedLevels = repo.observeUnlockedLevels().first()
+            assertTrue("Expected level 2 unlocked after human passes, got $unlockedLevels", 2 in unlockedLevels)
+
+            // Daily rounds counted both deferred and passed human sessions (1 + 5 = 6)
+            val dailyRounds = repo.observeDailyRoundsMap().first()
+            assertEquals(6, dailyRounds["2026-11-20"])
+
+            // Reading session summaries carry isHumanGraded = true for parent progress display
+            val allSummaries = migratedDb.readingSessionSummaryDao().observeAll().first()
+            assertTrue(allSummaries.any { it.textId == "level1_cycling" && it.isHumanGraded })
+        } finally {
+            migratedDb.close()
         }
     }
 }

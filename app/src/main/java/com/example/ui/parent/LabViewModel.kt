@@ -22,6 +22,7 @@ import com.example.data.speech.TtsEngine
 import com.example.data.speech.WavRecorder
 import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.WordResult
+import com.example.domain.reading.ENGINE_MODE_HUMAN
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -58,7 +59,8 @@ data class LabAttemptUi(
     val overriddenWords: List<String>,
     val wavFileName: String?,
     val hasPlayableAudio: Boolean = false,
-    val engineNote: String?
+    val engineNote: String?,
+    val isHumanGraded: Boolean = false
 )
 
 data class LabUiState(
@@ -131,7 +133,8 @@ class LabViewModel(
     )
 
     private fun ReadingAttemptLogEntity.toUi(keepAudio: Boolean): LabAttemptUi {
-        val playable = keepAudio &&
+        val human = isHumanGraded || engineMode == ENGINE_MODE_HUMAN
+        val playable = !human && keepAudio &&
             !wavFileName.isNullOrBlank() &&
             WavRecorder.getRecordingFile(context, wavFileName).exists()
         return LabAttemptUi(
@@ -149,7 +152,8 @@ class LabViewModel(
             overriddenWords = repository.decodeStringList(overriddenWordsJson),
             wavFileName = if (playable) wavFileName else null,
             hasPlayableAudio = playable,
-            engineNote = engineNote
+            engineNote = engineNote,
+            isHumanGraded = human
         )
     }
 

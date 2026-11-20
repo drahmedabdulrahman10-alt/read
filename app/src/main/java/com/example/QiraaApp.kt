@@ -35,7 +35,11 @@ class AppContainer(application: Application) {
         application,
         AppDatabase::class.java,
         "qiraa_imlaa_db"
-    ).addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3).build()
+    ).addMigrations(
+        AppDatabase.MIGRATION_1_2,
+        AppDatabase.MIGRATION_2_3,
+        AppDatabase.MIGRATION_3_4
+    ).build()
 
     val seedRepository: SeedRepository = SeedRepository(application, moshi)
     val bundledContent: BundledContent = BundledContent(application, moshi)

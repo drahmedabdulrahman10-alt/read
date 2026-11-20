@@ -1,6 +1,9 @@
 package com.example.ui.reading
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -14,6 +17,7 @@ import com.example.data.local.AppRepository
 import com.example.data.local.prefs.AppSettings
 import com.example.data.local.prefs.SettingsDataStore
 import com.example.data.speech.AudioPlayer
+import com.example.data.speech.DeviceListener
 import com.example.data.speech.ReadingCaptureResult
 import com.example.data.speech.ReadingCoordinator
 import com.example.data.speech.TtsEngine
@@ -26,6 +30,7 @@ import com.example.domain.model.DictationInputMethod
 import com.example.domain.model.DictationMode
 import com.example.domain.model.MasteryConfig
 import com.example.domain.model.PracticeSessionType
+import com.example.domain.model.ReadingListenerMode
 import com.example.domain.model.SentenceItem
 import com.example.domain.model.SpeechEngineMode
 import com.example.domain.model.StoryRound
@@ -35,8 +40,12 @@ import com.example.domain.model.WordStatus
 import com.example.domain.practice.PracticeGoalLogic
 import com.example.domain.practice.PracticeSessionAccumulator
 import com.example.domain.reading.ArabicTextUtils
+import com.example.domain.reading.HUMAN_EVALUATION_LABEL_AR
 import com.example.domain.reading.alignReadingDetailed
+import com.example.domain.reading.buildHumanGradedWordResults
 import com.example.domain.reading.computeReadingMetrics
+import com.example.domain.reading.resolveInitialReadingListenerMode
+import com.example.domain.reading.toggleHumanFlaggedPosition
 import com.example.ui.dictation.StagedDictationState
 import com.example.ui.dictation.StagedFeedback
 import kotlinx.coroutines.CancellationException
@@ -67,6 +76,12 @@ enum class ReadingStep(val index: Int, val labelAr: String) {
     FINISH(4, "إنجاز")
 }
 
+enum class HumanLessonDecision {
+    PENDING,
+    PASSED,
+    DEFERRED
+}
+
 data class SentenceAttemptRecord(
     val attemptId: Long,
     val sentenceId: String,
@@ -75,6 +90,7 @@ data class SentenceAttemptRecord(
     val words: List<WordResult>,
     val extraWords: List<String>,
     val durationMs: Long,
+    val isHumanGraded: Boolean = false,
     val isLoadingAiFeedback: Boolean = false,
     val aiFeedback: SentenceAiFeedback? = null,
     val aiFeedbackError: String? = null
@@ -105,6 +121,15 @@ data class ReadingUiState(
     val ttsNotice: String? = null,
     // Step 2: Read one sentence at a time
     val readSentenceIdx: Int = 0,
+    val activeListenerMode: ReadingListenerMode = ReadingListenerMode.APP,
+    val hasResolvedInitialListenerMode: Boolean = false,
+    val showListenerModeChooser: Boolean = true,
+    val listenerModePreselectedDueToMic: Boolean = false,
+    val isPlayingReadSentence: Boolean = false,
+    val humanFlaggedPositions: Set<Int> = emptySet(),
+    val humanMaxFlaggedNotice: Boolean = false,
+    val humanRetrySentenceNotice: Boolean = false,
+    val humanTapToHearWord: Boolean = false,
     val isListening: Boolean = false,
     val isMicReady: Boolean = false,
     val micRmsLevel: Float = 0f,
@@ -119,6 +144,7 @@ data class ReadingUiState(
     // Step 4: Round staged dictation (2 target words)
     val dictationState: StagedDictationState = StagedDictationState(),
     // Step 5: Finish / optional comprehension questions on last round
+    val humanLessonDecision: HumanLessonDecision = HumanLessonDecision.PENDING,
     val runSummaries: List<ReadingRunSummary> = emptyList(),
     val selectedOptionByQ: Map<Int, Int> = emptyMap(),
     val questionSolved: Set<Int> = emptySet(),
@@ -131,7 +157,13 @@ data class ReadingUiState(
     val showMovementBreak: Boolean = false,
     val showDailySoftCap: Boolean = false,
     val softCapBypassed: Boolean = false
-)
+) {
+    val isHumanListenerMode: Boolean
+        get() = activeListenerMode == ReadingListenerMode.HUMAN
+
+    val usedHumanEvaluationInRound: Boolean
+        get() = isHumanListenerMode || sentenceAttempts.any { it.isHumanGraded }
+}
 
 class ReadingViewModel(
     private val textId: String,
@@ -144,7 +176,14 @@ class ReadingViewModel(
     private val audioPlayer: AudioPlayer,
     private val wordSpeaker: WordSpeaker,
     private val readingCoordinator: ReadingCoordinator,
-    private val aiProvider: AiProvider
+    private val aiProvider: AiProvider,
+    private val isMicPermissionGranted: () -> Boolean = {
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+    },
+    private val isSpeechRecognitionAvailable: () -> Boolean = {
+        DeviceListener.isRecognitionSupported(appContext)
+    }
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ReadingUiState())
@@ -152,8 +191,10 @@ class ReadingViewModel(
 
     private val practiceAccumulator = PracticeSessionAccumulator()
     private var modelPlaybackJob: Job? = null
+    private var readSentencePlaybackJob: Job? = null
     private val feedbackJobs = mutableMapOf<String, Job>()
     private var hasExplicitDictationSentences: Boolean = false
+    private var humanSentenceStartedAtMs: Long = System.currentTimeMillis()
 
     fun onSessionResumed(nowMs: Long = System.currentTimeMillis()) {
         practiceAccumulator.onResume(nowMs)
@@ -169,6 +210,7 @@ class ReadingViewModel(
     fun onSessionTick(nowMs: Long = System.currentTimeMillis()) {
         val state = _uiState.value
         val activeMediaOrMic = state.isPlayingModel ||
+            state.isPlayingReadSentence ||
             state.isListening ||
             state.isRetryingWrongWords ||
             state.isTranscribing ||
@@ -200,11 +242,27 @@ class ReadingViewModel(
             ) { settings, arabicUnavailable ->
                 settings to arabicUnavailable
             }.collect { (settings, arabicUnavailable) ->
-                _uiState.update {
-                    it.copy(
+                _uiState.update { cur ->
+                    val base = cur.copy(
                         settings = settings,
                         showTtsArabicNotice = arabicUnavailable && !settings.ttsNoticeDismissed
                     )
+                    if (!cur.hasResolvedInitialListenerMode) {
+                        val resolution = resolveInitialReadingListenerMode(
+                            defaultPreference = settings.readingListenerDefault,
+                            lastChoice = settings.lastReadingListenerMode,
+                            hasMicPermission = isMicPermissionGranted(),
+                            isRecognitionAvailable = isSpeechRecognitionAvailable()
+                        )
+                        base.copy(
+                            activeListenerMode = resolution.selectedMode,
+                            hasResolvedInitialListenerMode = true,
+                            showListenerModeChooser = resolution.showChooser,
+                            listenerModePreselectedDueToMic = resolution.preselectedHumanBecauseMicUnavailable
+                        )
+                    } else {
+                        base
+                    }
                 }
             }
         }
@@ -252,6 +310,11 @@ class ReadingViewModel(
                 listenSentenceIdx = 0,
                 listenWordIdx = -1,
                 readSentenceIdx = 0,
+                isPlayingReadSentence = false,
+                humanFlaggedPositions = emptySet(),
+                humanMaxFlaggedNotice = false,
+                humanRetrySentenceNotice = false,
+                humanTapToHearWord = false,
                 isListening = false,
                 isMicReady = false,
                 micRmsLevel = 0f,
@@ -266,11 +329,13 @@ class ReadingViewModel(
                     targets = dictTargets,
                     isFinished = dictTargets.isEmpty()
                 ),
+                humanLessonDecision = HumanLessonDecision.PENDING,
                 runSummaries = emptyList(),
                 roundCompletedSaved = false,
                 showMovementBreak = false
             )
         }
+        humanSentenceStartedAtMs = System.currentTimeMillis()
     }
 
     fun startNextRoundInStory() {
@@ -350,13 +415,19 @@ class ReadingViewModel(
     fun selectStep(step: ReadingStep) {
         stopPlayback()
         readingCoordinator.cancelCapture()
+        if (step == ReadingStep.READ) {
+            humanSentenceStartedAtMs = System.currentTimeMillis()
+        }
         _uiState.update {
             it.copy(
                 currentStep = step,
+                isPlayingReadSentence = false,
                 isListening = false,
                 isMicReady = false,
                 micRmsLevel = 0f,
                 isRetryingWrongWords = false,
+                humanMaxFlaggedNotice = false,
+                humanRetrySentenceNotice = false,
                 listenError = null,
                 listenParentTip = null
             )
@@ -366,11 +437,68 @@ class ReadingViewModel(
         }
     }
 
+    private fun computeCurrentRoundHumanMetrics(state: ReadingUiState): Pair<Float, Float>? {
+        val allWords = state.sentenceAttempts.flatMap { it.words }
+        if (allWords.isEmpty()) return null
+        val totalMs = state.sentenceAttempts.sumOf { it.durationMs }.coerceAtLeast(1000L)
+        val metrics = computeReadingMetrics(allWords, totalMs)
+        return metrics.accuracy to metrics.wcpm
+    }
+
     private fun completeCurrentRoundIfNeeded() {
         val state = _uiState.value
         val story = state.story ?: return
         val round = state.activeRound ?: return
         if (state.roundCompletedSaved) return
+
+        val isLastRound = round.roundIndex + 1 >= round.totalRounds
+        if (state.usedHumanEvaluationInRound) {
+            // On the final round of the story in human-listener mode, wait for the listener's
+            // explicit "يجتاز الدرس" or "نعيد القصة لاحقًا" decision.
+            if (isLastRound) return
+
+            viewModelScope.launch {
+                val flaggedWords = state.sentenceAttempts
+                    .flatMap { it.words }
+                    .filter { it.status.isFlaggedForPractice && !it.wasOverridden }
+                flaggedWords.forEach { w ->
+                    repository.addWordToBank(
+                        word = w.expectedWord,
+                        correctForm = w.expectedWord,
+                        source = "القراءة",
+                        category = null
+                    )
+                }
+
+                val metrics = computeCurrentRoundHumanMetrics(state)
+                val newTodayRounds = repository.recordHumanStoryRoundCompleted(
+                    textId = story.id,
+                    roundIndex = round.roundIndex,
+                    totalRounds = round.totalRounds,
+                    accuracy = metrics?.first,
+                    wcpm = metrics?.second
+                )
+                val todaySeconds = repository.getTodaySecondsSnapshot()
+                val showBreak = PracticeGoalLogic.shouldShowMovementBreak(newTodayRounds)
+                val showCap = !showBreak &&
+                    !_uiState.value.softCapBypassed &&
+                    PracticeGoalLogic.shouldShowDailySoftCap(
+                        todayRounds = newTodayRounds,
+                        dailyGoalRounds = state.settings.dailyGoalRounds,
+                        todaySeconds = todaySeconds
+                    )
+
+                _uiState.update {
+                    it.copy(
+                        roundCompletedSaved = true,
+                        todayRoundsAfterCompletion = newTodayRounds,
+                        showMovementBreak = showBreak,
+                        showDailySoftCap = showCap
+                    )
+                }
+            }
+            return
+        }
 
         viewModelScope.launch {
             // Save flagged words to word bank (never uncertain words)
@@ -417,6 +545,108 @@ class ReadingViewModel(
         }
     }
 
+    fun confirmHumanLessonPass() {
+        onSessionUserActivity()
+        val state = _uiState.value
+        val story = state.story ?: return
+        val round = state.activeRound ?: return
+        if (state.humanLessonDecision == HumanLessonDecision.PASSED) return
+
+        viewModelScope.launch {
+            val flaggedWords = state.sentenceAttempts
+                .flatMap { it.words }
+                .filter { it.status.isFlaggedForPractice && !it.wasOverridden }
+            flaggedWords.forEach { w ->
+                repository.addWordToBank(
+                    word = w.expectedWord,
+                    correctForm = w.expectedWord,
+                    source = "القراءة",
+                    category = null
+                )
+            }
+
+            val metrics = computeCurrentRoundHumanMetrics(state)
+            val newTodayRounds = repository.recordHumanStoryPass(
+                textId = story.id,
+                totalRounds = round.totalRounds,
+                accuracy = metrics?.first ?: 1f,
+                wcpm = metrics?.second ?: 0f,
+                incrementRound = !state.roundCompletedSaved
+            )
+            val todaySeconds = repository.getTodaySecondsSnapshot()
+            val showBreak = !state.roundCompletedSaved &&
+                PracticeGoalLogic.shouldShowMovementBreak(newTodayRounds)
+            val showCap = !state.roundCompletedSaved &&
+                !showBreak &&
+                !_uiState.value.softCapBypassed &&
+                PracticeGoalLogic.shouldShowDailySoftCap(
+                    todayRounds = newTodayRounds,
+                    dailyGoalRounds = state.settings.dailyGoalRounds,
+                    todaySeconds = todaySeconds
+                )
+
+            _uiState.update {
+                it.copy(
+                    humanLessonDecision = HumanLessonDecision.PASSED,
+                    roundCompletedSaved = true,
+                    todayRoundsAfterCompletion = newTodayRounds,
+                    showMovementBreak = showBreak,
+                    showDailySoftCap = showCap
+                )
+            }
+        }
+    }
+
+    fun deferHumanLessonForLater() {
+        onSessionUserActivity()
+        val state = _uiState.value
+        val story = state.story ?: return
+        if (state.humanLessonDecision == HumanLessonDecision.DEFERRED) return
+
+        viewModelScope.launch {
+            val flaggedWords = state.sentenceAttempts
+                .flatMap { it.words }
+                .filter { it.status.isFlaggedForPractice && !it.wasOverridden }
+            flaggedWords.forEach { w ->
+                repository.addWordToBank(
+                    word = w.expectedWord,
+                    correctForm = w.expectedWord,
+                    source = "القراءة",
+                    category = null
+                )
+            }
+
+            val metrics = computeCurrentRoundHumanMetrics(state)
+            val newTodayRounds = repository.recordHumanStoryDeferred(
+                textId = story.id,
+                accuracy = metrics?.first,
+                wcpm = metrics?.second,
+                incrementRound = !state.roundCompletedSaved
+            )
+            val todaySeconds = repository.getTodaySecondsSnapshot()
+            val showBreak = !state.roundCompletedSaved &&
+                PracticeGoalLogic.shouldShowMovementBreak(newTodayRounds)
+            val showCap = !state.roundCompletedSaved &&
+                !showBreak &&
+                !_uiState.value.softCapBypassed &&
+                PracticeGoalLogic.shouldShowDailySoftCap(
+                    todayRounds = newTodayRounds,
+                    dailyGoalRounds = state.settings.dailyGoalRounds,
+                    todaySeconds = todaySeconds
+                )
+
+            _uiState.update {
+                it.copy(
+                    humanLessonDecision = HumanLessonDecision.DEFERRED,
+                    roundCompletedSaved = true,
+                    todayRoundsAfterCompletion = newTodayRounds,
+                    showMovementBreak = showBreak,
+                    showDailySoftCap = showCap
+                )
+            }
+        }
+    }
+
     // --- Step 1: Listen (only this round's sentences) ---
     fun toggleSlowMode() {
         val nextSlow = !_uiState.value.slowMode
@@ -442,7 +672,7 @@ class ReadingViewModel(
         }
 
         val settings = state.settings
-        val aiReady = settings.aiEnabled && settings.hasApiKey
+        val aiReady = !state.isHumanListenerMode && settings.aiEnabled && settings.hasApiKey
 
         modelPlaybackJob = viewModelScope.launch {
             try {
@@ -544,7 +774,9 @@ class ReadingViewModel(
     private fun stopModelPlaybackOnly() {
         modelPlaybackJob?.cancel()
         modelPlaybackJob = null
-        _uiState.update { it.copy(isPlayingModel = false, listenWordIdx = -1) }
+        readSentencePlaybackJob?.cancel()
+        readSentencePlaybackJob = null
+        _uiState.update { it.copy(isPlayingModel = false, isPlayingReadSentence = false, listenWordIdx = -1) }
     }
 
     fun stopPlayback() {
@@ -556,11 +788,248 @@ class ReadingViewModel(
 
     fun speakWord(word: String) {
         if (_uiState.value.isListening || _uiState.value.isRetryingWrongWords) return
+        onSessionUserActivity()
         wordSpeaker.speak(
             rawWord = word,
             scope = viewModelScope,
+            allowAi = !_uiState.value.isHumanListenerMode,
             onBeforePlay = { stopModelPlaybackOnly() }
         )
+    }
+
+    // --- Human Listener Mode ("مستمع بجانبي") ---
+    fun selectListenerMode(mode: ReadingListenerMode) {
+        onSessionUserActivity()
+        stopPlayback()
+        readingCoordinator.cancelCapture()
+        if (mode == ReadingListenerMode.HUMAN) {
+            humanSentenceStartedAtMs = System.currentTimeMillis()
+        }
+        val curSentence = _uiState.value.roundSentences.getOrNull(_uiState.value.readSentenceIdx)
+        val existingFlags = if (mode == ReadingListenerMode.HUMAN && curSentence != null) {
+            _uiState.value.sentenceAttempts
+                .firstOrNull { it.sentenceId == curSentence.id }
+                ?.words
+                ?.filter { it.status.isFlaggedForPractice }
+                ?.map { it.position }
+                ?.toSet()
+                .orEmpty()
+        } else {
+            emptySet()
+        }
+        _uiState.update {
+            it.copy(
+                activeListenerMode = mode,
+                hasResolvedInitialListenerMode = true,
+                listenerModePreselectedDueToMic = false,
+                humanFlaggedPositions = existingFlags,
+                humanMaxFlaggedNotice = false,
+                humanRetrySentenceNotice = false,
+                humanTapToHearWord = false,
+                isListening = false,
+                isMicReady = false,
+                micRmsLevel = 0f,
+                isTranscribing = false,
+                livePartialText = "",
+                listenError = null,
+                listenParentTip = null
+            )
+        }
+        viewModelScope.launch {
+            settingsDataStore.setLastReadingListenerMode(mode)
+        }
+    }
+
+    fun openListenerModeChooser() {
+        _uiState.update { it.copy(showListenerModeChooser = true) }
+    }
+
+    fun toggleHumanWordFlag(wordPosition: Int) {
+        onSessionUserActivity()
+        _uiState.update { cur ->
+            val toggled = toggleHumanFlaggedPosition(
+                currentFlagged = cur.humanFlaggedPositions,
+                position = wordPosition,
+                maxFlaggedWords = MasteryConfig.MAX_FLAGGED_WORDS_PER_SENTENCE
+            )
+            cur.copy(
+                humanFlaggedPositions = toggled.flaggedPositions,
+                humanMaxFlaggedNotice = toggled.hitMaxLimit,
+                humanRetrySentenceNotice = false
+            )
+        }
+    }
+
+    fun toggleHumanTapToHearWord() {
+        onSessionUserActivity()
+        _uiState.update { it.copy(humanTapToHearWord = !it.humanTapToHearWord) }
+    }
+
+    fun playCurrentReadSentenceOffline() {
+        onSessionUserActivity()
+        val state = _uiState.value
+        if (state.isPlayingReadSentence) {
+            stopPlayback()
+            return
+        }
+        val story = state.story ?: return
+        val localIdx = state.readSentenceIdx
+        val sentence = state.roundSentences.getOrNull(localIdx) ?: return
+        val startOffset = state.activeRound?.sentenceStartIndex ?: 0
+
+        stopPlayback()
+        _uiState.update { it.copy(isPlayingReadSentence = true) }
+
+        readSentencePlaybackJob = viewModelScope.launch {
+            try {
+                val bundledPath = bundledContent.sentenceAudio(story.id, startOffset + localIdx)
+                val playedBundled = if (bundledPath != null) {
+                    val speed = if (_uiState.value.slowMode) GEMINI_SLOW_SPEED else 1.0f
+                    awaitAudioPlayback { onCompletion, onError ->
+                        audioPlayer.playAsset(
+                            context = appContext,
+                            assetPath = bundledPath,
+                            speed = speed,
+                            onCompletion = onCompletion,
+                            onError = onError
+                        )
+                    }.isSuccess
+                } else {
+                    false
+                }
+                if (!playedBundled) {
+                    speakSingleSentenceViaTts(sentence.text)
+                }
+            } finally {
+                _uiState.update { it.copy(isPlayingReadSentence = false) }
+            }
+        }
+    }
+
+    fun confirmHumanSentence() {
+        onSessionUserActivity()
+        stopPlayback()
+        val state = _uiState.value
+        val story = state.story ?: return
+        val idx = state.readSentenceIdx
+        val sentence = state.roundSentences.getOrNull(idx) ?: return
+
+        val wordResults = buildHumanGradedWordResults(
+            expectedSentence = sentence.text,
+            flaggedPositions = state.humanFlaggedPositions,
+            maxFlaggedWords = MasteryConfig.MAX_FLAGGED_WORDS_PER_SENTENCE
+        )
+        val elapsedMs = (System.currentTimeMillis() - humanSentenceStartedAtMs).coerceIn(1_000L, 180_000L)
+
+        viewModelScope.launch {
+            val attemptId = repository.logHumanReadingAttempt(
+                textId = story.id,
+                sentenceId = sentence.id,
+                expectedSentence = sentence.text,
+                wordResults = wordResults,
+                durationMs = elapsedMs,
+                engineNote = HUMAN_EVALUATION_LABEL_AR
+            )
+
+            val record = SentenceAttemptRecord(
+                attemptId = attemptId,
+                sentenceId = sentence.id,
+                expectedSentence = sentence.text,
+                transcriptUsed = "",
+                words = wordResults,
+                extraWords = emptyList(),
+                durationMs = elapsedMs,
+                isHumanGraded = true,
+                isLoadingAiFeedback = false,
+                aiFeedback = null
+            )
+
+            val updatedAttempts = _uiState.value.sentenceAttempts
+                .filterNot { it.sentenceId == sentence.id } + record
+
+            val nextIdx = idx + 1
+            if (nextIdx < _uiState.value.roundSentences.size) {
+                val nextSentence = _uiState.value.roundSentences[nextIdx]
+                val nextFlags = updatedAttempts
+                    .firstOrNull { it.sentenceId == nextSentence.id }
+                    ?.words
+                    ?.filter { it.status.isFlaggedForPractice }
+                    ?.map { it.position }
+                    ?.toSet()
+                    .orEmpty()
+                humanSentenceStartedAtMs = System.currentTimeMillis()
+                _uiState.update {
+                    it.copy(
+                        sentenceAttempts = updatedAttempts,
+                        readSentenceIdx = nextIdx,
+                        humanFlaggedPositions = nextFlags,
+                        humanMaxFlaggedNotice = false,
+                        humanRetrySentenceNotice = false
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        sentenceAttempts = updatedAttempts,
+                        humanFlaggedPositions = emptySet(),
+                        humanMaxFlaggedNotice = false,
+                        humanRetrySentenceNotice = false
+                    )
+                }
+                val hasFlagged = updatedAttempts.any { rec ->
+                    rec.words.any { it.status.isFlaggedForPractice }
+                }
+                selectStep(if (hasFlagged) ReadingStep.CORRECT else ReadingStep.DICTATION)
+            }
+        }
+    }
+
+    fun retryHumanSentence() {
+        onSessionUserActivity()
+        stopPlayback()
+        humanSentenceStartedAtMs = System.currentTimeMillis()
+        _uiState.update {
+            it.copy(
+                humanFlaggedPositions = emptySet(),
+                humanMaxFlaggedNotice = false,
+                humanRetrySentenceNotice = true
+            )
+        }
+    }
+
+    fun markHumanRetryWordCorrect(sentenceId: String, wordPosition: Int) {
+        onSessionUserActivity()
+        val story = _uiState.value.story ?: return
+        val currentAttempts = _uiState.value.sentenceAttempts
+        val target = currentAttempts.firstOrNull { it.sentenceId == sentenceId } ?: return
+        var practicedWord: WordResult? = null
+        val updatedWords = target.words.map { w ->
+            if (w.position == wordPosition && w.status.isFlaggedForPractice) {
+                val fixed = w.copy(status = WordStatus.CORRECT, heardWord = w.expectedWord)
+                practicedWord = fixed
+                fixed
+            } else w
+        }
+        val fixedWord = practicedWord ?: return
+        val newAttempts = currentAttempts.map { rec ->
+            if (rec.sentenceId == sentenceId) rec.copy(words = updatedWords) else rec
+        }
+        _uiState.update {
+            it.copy(
+                sentenceAttempts = newAttempts,
+                retryMessage = "أحسنت! أتقنتَ قراءة «${fixedWord.expectedWord}» بنجاح."
+            )
+        }
+        viewModelScope.launch {
+            repository.logHumanReadingAttempt(
+                textId = story.id,
+                sentenceId = "retry_wrong_words",
+                expectedSentence = fixedWord.expectedWord,
+                wordResults = listOf(fixedWord.copy(position = 0)),
+                durationMs = 2_000L,
+                engineNote = HUMAN_EVALUATION_LABEL_AR
+            )
+        }
     }
 
     private fun hasHeardAnySpeech(capture: ReadingCaptureResult): Boolean {
@@ -901,10 +1370,28 @@ class ReadingViewModel(
     }
 
     fun selectSentenceToRead(index: Int) {
+        stopPlayback()
         readingCoordinator.cancelCapture()
+        humanSentenceStartedAtMs = System.currentTimeMillis()
+        val sentence = _uiState.value.roundSentences.getOrNull(index)
+        val restoredFlags = if (sentence != null) {
+            _uiState.value.sentenceAttempts
+                .firstOrNull { it.sentenceId == sentence.id }
+                ?.words
+                ?.filter { it.status.isFlaggedForPractice }
+                ?.map { it.position }
+                ?.toSet()
+                .orEmpty()
+        } else {
+            emptySet()
+        }
         _uiState.update {
             it.copy(
                 readSentenceIdx = index,
+                isPlayingReadSentence = false,
+                humanFlaggedPositions = restoredFlags,
+                humanMaxFlaggedNotice = false,
+                humanRetrySentenceNotice = false,
                 isListening = false,
                 isMicReady = false,
                 micRmsLevel = 0f,

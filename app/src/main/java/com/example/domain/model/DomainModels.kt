@@ -106,6 +106,17 @@ enum class SpeechEngineMode(val labelAr: String) {
     BOTH("الاثنان")
 }
 
+enum class ReadingListenerMode(val labelAr: String) {
+    APP("التطبيق يستمع"),
+    HUMAN("مستمع بجانبي")
+}
+
+enum class ReadingListenerDefaultPreference(val labelAr: String) {
+    APP("التطبيق يستمع"),
+    HUMAN("مستمع بجانبي"),
+    ASK_EVERY_TIME("اسأل في كل مرة")
+}
+
 enum class DictationMode(val order: Int, val labelAr: String, val descriptionAr: String) {
     COPIED(0, "المنقول", "النص ظاهر أمامك لتنسخه بهدوء وتتعلّم رسم الكلمات."),
     OBSERVED(1, "المنظور", "اقرأ الجملة، ثم اضغط «جاهز» ليُخفى النص وتكتبها من الذاكرة."),
