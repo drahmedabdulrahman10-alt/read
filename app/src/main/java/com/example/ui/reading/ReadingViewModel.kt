@@ -3,6 +3,7 @@ package com.example.ui.reading
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -42,9 +43,17 @@ import com.example.domain.practice.PracticeGoalLogic
 import com.example.domain.practice.PracticeSessionAccumulator
 import com.example.domain.reading.ArabicTextUtils
 import com.example.domain.reading.HUMAN_EVALUATION_LABEL_AR
+import com.example.domain.reading.LOCKED_STEP_HINT_AR
+import com.example.domain.reading.NO_PIN_CONFIGURED_MESSAGE_AR
+import com.example.domain.reading.PinLockoutTracker
+import com.example.domain.reading.WRONG_PIN_CALM_MESSAGE_AR
 import com.example.domain.reading.alignReadingDetailed
 import com.example.domain.reading.buildHumanGradedWordResults
+import com.example.domain.reading.canChildSelectStep
 import com.example.domain.reading.computeReadingMetrics
+import com.example.domain.reading.findNextUnattemptedSentenceIndex
+import com.example.domain.reading.formatPinLockoutMessageAr
+import com.example.domain.reading.isRoundCompletable
 import com.example.domain.reading.resolveInitialReadingListenerMode
 import com.example.domain.reading.toggleHumanFlaggedPosition
 import com.example.ui.dictation.StagedDictationState
@@ -105,12 +114,25 @@ data class ReadingRunSummary(
     val wcpm: Float
 )
 
+data class ParentSkipDialogState(
+    val targetStep: ReadingStep,
+    val isPinConfigured: Boolean,
+    val errorOrInfoMessageAr: String? = null,
+    val failedAttempts: Int = 0,
+    val isLockedOut: Boolean = false,
+    val remainingLockoutSeconds: Int = 0
+)
+
 data class ReadingUiState(
     val story: StoryText? = null,
     val activeRound: StoryRound? = null,
     val roundSentences: List<SentenceItem> = emptyList(),
     val settings: AppSettings = AppSettings(),
     val currentStep: ReadingStep = ReadingStep.LISTEN,
+    val maxReachedStepIndex: Int = ReadingStep.LISTEN.index,
+    val parentSkipped: Boolean = false,
+    val stepGateHintAr: String? = null,
+    val parentSkipDialog: ParentSkipDialogState? = null,
     val bundledCoverUri: String? = null,
     val illustrationFile: File? = null,
     val illustrationError: String? = null,
@@ -186,7 +208,8 @@ class ReadingViewModel(
     },
     private val isSpeechRecognitionAvailable: () -> Boolean = {
         DeviceListener.isRecognitionSupported(appContext)
-    }
+    },
+    private val clockMs: () -> Long = { SystemClock.elapsedRealtime() }
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ReadingUiState())
@@ -194,6 +217,7 @@ class ReadingViewModel(
     val noVoiceEvents: SharedFlow<Unit> = wordSpeaker.noVoiceEvents
 
     private val practiceAccumulator = PracticeSessionAccumulator()
+    private val pinLockoutTracker = PinLockoutTracker(clockMs = clockMs)
     private var modelPlaybackJob: Job? = null
     private var readSentencePlaybackJob: Job? = null
     private val feedbackJobs = mutableMapOf<String, Job>()
@@ -311,6 +335,10 @@ class ReadingViewModel(
                 activeRound = round,
                 roundSentences = roundSentences,
                 currentStep = ReadingStep.LISTEN,
+                maxReachedStepIndex = ReadingStep.LISTEN.index,
+                parentSkipped = false,
+                stepGateHintAr = null,
+                parentSkipDialog = null,
                 listenSentenceIdx = 0,
                 listenWordIdx = -1,
                 readSentenceIdx = 0,
@@ -417,14 +445,206 @@ class ReadingViewModel(
     }
 
     fun selectStep(step: ReadingStep) {
+        val cur = _uiState.value
+        if (!canChildSelectStep(step.index, cur.maxReachedStepIndex)) {
+            _uiState.update { it.copy(stepGateHintAr = LOCKED_STEP_HINT_AR) }
+            return
+        }
+        transitionToStep(step = step, raiseMaxReached = false)
+    }
+
+    fun dismissStepGateHint() {
+        _uiState.update { it.copy(stepGateHintAr = null) }
+    }
+
+    fun advanceFromListenToRead() {
+        transitionToStep(step = ReadingStep.READ, raiseMaxReached = true)
+    }
+
+    fun advanceFromCorrectToDictation() {
+        transitionToStep(step = ReadingStep.DICTATION, raiseMaxReached = true)
+    }
+
+    fun advanceFromDictationToFinish() {
+        val ds = _uiState.value.dictationState
+        if (!ds.isFinished && ds.targets.isNotEmpty()) {
+            _uiState.update { it.copy(stepGateHintAr = LOCKED_STEP_HINT_AR) }
+            return
+        }
+        transitionToStep(step = ReadingStep.FINISH, raiseMaxReached = true)
+    }
+
+    fun requestParentSkip(targetStep: ReadingStep) {
+        val cur = _uiState.value
+        if (canChildSelectStep(targetStep.index, cur.maxReachedStepIndex)) {
+            selectStep(targetStep)
+            return
+        }
+        fun buildDialogState(pinConfigured: Boolean): ParentSkipDialogState {
+            val lockedOut = pinLockoutTracker.isLockedOut()
+            val remainingSec = pinLockoutTracker.remainingLockoutSeconds()
+            val msg = when {
+                !pinConfigured -> NO_PIN_CONFIGURED_MESSAGE_AR
+                lockedOut -> formatPinLockoutMessageAr(remainingSec)
+                else -> null
+            }
+            return ParentSkipDialogState(
+                targetStep = targetStep,
+                isPinConfigured = pinConfigured,
+                errorOrInfoMessageAr = msg,
+                failedAttempts = pinLockoutTracker.failedAttempts,
+                isLockedOut = lockedOut,
+                remainingLockoutSeconds = remainingSec
+            )
+        }
+        _uiState.update {
+            it.copy(
+                stepGateHintAr = null,
+                parentSkipDialog = buildDialogState(cur.settings.isPinSet)
+            )
+        }
+        viewModelScope.launch {
+            val latestPinSet = settingsDataStore.settingsFlow.first().isPinSet
+            _uiState.update { state ->
+                val existing = state.parentSkipDialog ?: return@update state
+                if (existing.targetStep != targetStep || existing.isPinConfigured == latestPinSet) {
+                    state
+                } else {
+                    state.copy(parentSkipDialog = buildDialogState(latestPinSet))
+                }
+            }
+        }
+    }
+
+    fun dismissParentSkipDialog() {
+        _uiState.update { it.copy(parentSkipDialog = null) }
+    }
+
+    fun refreshParentSkipLockout() {
+        val dialog = _uiState.value.parentSkipDialog ?: return
+        if (!dialog.isPinConfigured) return
+        val lockedOut = pinLockoutTracker.isLockedOut()
+        val remainingSec = pinLockoutTracker.remainingLockoutSeconds()
+        if (dialog.isLockedOut != lockedOut || dialog.remainingLockoutSeconds != remainingSec) {
+            _uiState.update { cur ->
+                val d = cur.parentSkipDialog ?: return@update cur
+                cur.copy(
+                    parentSkipDialog = d.copy(
+                        isLockedOut = lockedOut,
+                        remainingLockoutSeconds = remainingSec,
+                        failedAttempts = pinLockoutTracker.failedAttempts,
+                        errorOrInfoMessageAr = if (lockedOut) {
+                            formatPinLockoutMessageAr(remainingSec)
+                        } else {
+                            null
+                        }
+                    )
+                )
+            }
+        }
+    }
+
+    fun submitParentSkipPin(pin: String) {
+        val dialog = _uiState.value.parentSkipDialog ?: return
+        viewModelScope.launch {
+            val pinConfigured = settingsDataStore.settingsFlow.first().isPinSet
+            if (!pinConfigured) {
+                _uiState.update { cur ->
+                    val d = cur.parentSkipDialog ?: return@update cur
+                    cur.copy(
+                        parentSkipDialog = d.copy(
+                            isPinConfigured = false,
+                            errorOrInfoMessageAr = NO_PIN_CONFIGURED_MESSAGE_AR
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            if (pinLockoutTracker.isLockedOut()) {
+                val remainingSec = pinLockoutTracker.remainingLockoutSeconds()
+                _uiState.update { cur ->
+                    val d = cur.parentSkipDialog ?: return@update cur
+                    cur.copy(
+                        parentSkipDialog = d.copy(
+                            isLockedOut = true,
+                            remainingLockoutSeconds = remainingSec,
+                            failedAttempts = pinLockoutTracker.failedAttempts,
+                            errorOrInfoMessageAr = formatPinLockoutMessageAr(remainingSec)
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val clean = pin.trim()
+            if (clean.length != 4 || !clean.all(Char::isDigit)) {
+                _uiState.update { cur ->
+                    val d = cur.parentSkipDialog ?: return@update cur
+                    cur.copy(
+                        parentSkipDialog = d.copy(
+                            errorOrInfoMessageAr = "أدخل الرقم السري المكون من 4 أرقام."
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            if (settingsDataStore.verifyParentPin(clean)) {
+                pinLockoutTracker.recordSuccess()
+                transitionToStep(
+                    step = dialog.targetStep,
+                    raiseMaxReached = true,
+                    markParentSkipped = true
+                )
+            } else {
+                val outcome = pinLockoutTracker.recordWrongAttempt()
+                val msg = if (outcome.isLockedOut) {
+                    formatPinLockoutMessageAr(outcome.remainingSeconds)
+                } else {
+                    WRONG_PIN_CALM_MESSAGE_AR
+                }
+                _uiState.update { cur ->
+                    val d = cur.parentSkipDialog ?: return@update cur
+                    cur.copy(
+                        parentSkipDialog = d.copy(
+                            failedAttempts = outcome.failedAttempts,
+                            isLockedOut = outcome.isLockedOut,
+                            remainingLockoutSeconds = outcome.remainingSeconds,
+                            errorOrInfoMessageAr = msg
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun transitionToStep(
+        step: ReadingStep,
+        raiseMaxReached: Boolean,
+        markParentSkipped: Boolean = false
+    ) {
+        if (step == ReadingStep.FINISH && !markParentSkipped && !isStateRoundCompletable(_uiState.value)) {
+            _uiState.update { it.copy(stepGateHintAr = LOCKED_STEP_HINT_AR) }
+            return
+        }
+
         stopPlayback()
         readingCoordinator.cancelCapture()
         if (step == ReadingStep.READ) {
             humanSentenceStartedAtMs = System.currentTimeMillis()
         }
-        _uiState.update {
-            it.copy(
+        _uiState.update { cur ->
+            cur.copy(
                 currentStep = step,
+                maxReachedStepIndex = if (raiseMaxReached) {
+                    maxOf(cur.maxReachedStepIndex, step.index)
+                } else {
+                    cur.maxReachedStepIndex
+                },
+                parentSkipped = cur.parentSkipped || markParentSkipped,
+                stepGateHintAr = null,
+                parentSkipDialog = null,
                 isPlayingReadSentence = false,
                 isListening = false,
                 isMicReady = false,
@@ -454,6 +674,7 @@ class ReadingViewModel(
         val story = state.story ?: return
         val round = state.activeRound ?: return
         if (state.roundCompletedSaved) return
+        if (!isStateRoundCompletable(state)) return
 
         val isLastRound = round.roundIndex + 1 >= round.totalRounds
         if (state.usedHumanEvaluationInRound) {
@@ -555,6 +776,7 @@ class ReadingViewModel(
         val story = state.story ?: return
         val round = state.activeRound ?: return
         if (state.humanLessonDecision == HumanLessonDecision.PASSED) return
+        if (!isStateRoundCompletable(state)) return
 
         viewModelScope.launch {
             val flaggedWords = state.sentenceAttempts
@@ -606,6 +828,7 @@ class ReadingViewModel(
         val state = _uiState.value
         val story = state.story ?: return
         if (state.humanLessonDecision == HumanLessonDecision.DEFERRED) return
+        if (!isStateRoundCompletable(state)) return
 
         viewModelScope.launch {
             val flaggedWords = state.sentenceAttempts
@@ -1030,9 +1253,14 @@ class ReadingViewModel(
             val updatedAttempts = _uiState.value.sentenceAttempts
                 .filterNot { it.sentenceId == sentence.id } + record
 
-            val nextIdx = idx + 1
-            if (nextIdx < _uiState.value.roundSentences.size) {
-                val nextSentence = _uiState.value.roundSentences[nextIdx]
+            val roundSentences = _uiState.value.roundSentences
+            val nextUnattemptedIdx = findNextUnattemptedSentenceIndex(
+                roundSentenceIds = roundSentences.map { it.id },
+                attemptedSentenceIds = updatedAttempts.map { it.sentenceId }.toSet(),
+                currentSentenceIdx = idx
+            )
+            if (nextUnattemptedIdx != null) {
+                val nextSentence = roundSentences[nextUnattemptedIdx]
                 val nextFlags = updatedAttempts
                     .firstOrNull { it.sentenceId == nextSentence.id }
                     ?.words
@@ -1044,7 +1272,7 @@ class ReadingViewModel(
                 _uiState.update {
                     it.copy(
                         sentenceAttempts = updatedAttempts,
-                        readSentenceIdx = nextIdx,
+                        readSentenceIdx = nextUnattemptedIdx,
                         humanFlaggedPositions = nextFlags,
                         humanMaxFlaggedNotice = false,
                         humanRetrySentenceNotice = false
@@ -1062,7 +1290,10 @@ class ReadingViewModel(
                 val hasFlagged = updatedAttempts.any { rec ->
                     rec.words.any { it.status.isFlaggedForPractice }
                 }
-                selectStep(if (hasFlagged) ReadingStep.CORRECT else ReadingStep.DICTATION)
+                transitionToStep(
+                    step = if (hasFlagged) ReadingStep.CORRECT else ReadingStep.DICTATION,
+                    raiseMaxReached = true
+                )
             }
         }
     }
@@ -1441,14 +1672,21 @@ class ReadingViewModel(
 
     fun advanceFromCurrentReadSentence() {
         val state = _uiState.value
-        val nextIdx = state.readSentenceIdx + 1
-        if (nextIdx >= state.roundSentences.size) {
+        val nextUnattemptedIdx = findNextUnattemptedSentenceIndex(
+            roundSentenceIds = state.roundSentences.map { it.id },
+            attemptedSentenceIds = state.sentenceAttempts.map { it.sentenceId }.toSet(),
+            currentSentenceIdx = state.readSentenceIdx
+        )
+        if (nextUnattemptedIdx == null) {
             val hasFlagged = state.sentenceAttempts.any { rec ->
                 rec.words.any { it.status.isFlaggedForPractice }
             }
-            selectStep(if (hasFlagged) ReadingStep.CORRECT else ReadingStep.DICTATION)
+            transitionToStep(
+                step = if (hasFlagged) ReadingStep.CORRECT else ReadingStep.DICTATION,
+                raiseMaxReached = true
+            )
         } else {
-            selectSentenceToRead(nextIdx)
+            selectSentenceToRead(nextUnattemptedIdx)
         }
     }
 
@@ -1826,7 +2064,7 @@ class ReadingViewModel(
                         )
                     )
                 }
-                selectStep(ReadingStep.FINISH)
+                transitionToStep(step = ReadingStep.FINISH, raiseMaxReached = true)
             }
         }
     }
@@ -1931,6 +2169,20 @@ class ReadingViewModel(
         const val GEMINI_SLOW_SPEED = 0.75f
         const val KARAOKE_POLL_MS = 50L
         const val EMPTY_SPEECH_RETRY_MESSAGE = "لم أسمعك جيدًا، أعِد المحاولة"
+
+        fun canChildSelectStep(target: ReadingStep, maxReached: ReadingStep): Boolean =
+            com.example.domain.reading.canChildSelectStep(target.index, maxReached.index)
+
+        fun canChildSelectStep(target: ReadingStep, maxReachedStepIndex: Int): Boolean =
+            com.example.domain.reading.canChildSelectStep(target.index, maxReachedStepIndex)
+
+        internal fun isStateRoundCompletable(state: ReadingUiState): Boolean = isRoundCompletable(
+            roundSentenceIds = state.roundSentences.map { it.id },
+            attemptedSentenceIds = state.sentenceAttempts.map { it.sentenceId }.toSet(),
+            hasDictationTargets = state.dictationState.targets.isNotEmpty(),
+            isDictationFinished = state.dictationState.isFinished,
+            parentSkipped = state.parentSkipped
+        )
 
         internal fun findActiveWordIndexForPosition(
             timings: List<Pair<Long, Long>>,

@@ -5,8 +5,10 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -32,11 +35,13 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -50,6 +55,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
@@ -68,11 +74,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -83,7 +92,11 @@ import com.example.domain.model.WordResult
 import com.example.domain.model.WordStatus
 import com.example.domain.reading.ArabicTextUtils
 import com.example.domain.reading.HUMAN_EVALUATION_LABEL_AR
+import com.example.domain.reading.PARENT_SKIP_DIALOG_TITLE_AR
+import com.example.domain.reading.canChildSelectStep
+import com.example.domain.reading.findNextUnattemptedSentenceIndex
 import com.example.domain.reading.tokenizeSentenceForHumanGrading
+import kotlinx.coroutines.delay
 import com.example.ui.components.CalmNoVoiceSnackbarHost
 import com.example.ui.components.DOWNLOAD_VOICE_ACTION_AR
 import com.example.ui.components.DailySoftCapScreen
@@ -252,9 +265,43 @@ fun ReadingSessionScreen(
             ) {
                 ReadingStepper(
                     currentStep = state.currentStep,
-                    onSelectStep = { viewModel.selectStep(it) }
+                    maxReachedStepIndex = state.maxReachedStepIndex,
+                    onSelectStep = { viewModel.selectStep(it) },
+                    onLongPressLockedStep = { viewModel.requestParentSkip(it) }
                 )
+                val stepGateHint = state.stepGateHintAr
+                if (!stepGateHint.isNullOrBlank()) {
+                    LaunchedEffect(stepGateHint) {
+                        delay(3_500L)
+                        viewModel.dismissStepGateHint()
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        color = LearnerBlueContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, LearnerBlue.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("locked_step_hint_banner")
+                    ) {
+                        Text(
+                            text = stepGateHint,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = DeepNavy,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(12.dp))
+
+                state.parentSkipDialog?.let { dialogState ->
+                    ParentSkipPinDialog(
+                        dialogState = dialogState,
+                        onDismiss = { viewModel.dismissParentSkipDialog() },
+                        onRefreshLockout = { viewModel.refreshParentSkipLockout() },
+                        onSubmitPin = { viewModel.submitParentSkipPin(it) }
+                    )
+                }
 
                 Column(
                     modifier = Modifier
@@ -277,7 +324,7 @@ fun ReadingSessionScreen(
                             onPlay = { viewModel.playModelStory() },
                             onStop = { viewModel.stopPlayback() },
                             onToggleSlow = { viewModel.toggleSlowMode() },
-                            onNext = { viewModel.selectStep(ReadingStep.READ) }
+                            onNext = { viewModel.advanceFromListenToRead() }
                         )
                         ReadingStep.READ -> ReadStepContent(
                             state = state,
@@ -319,7 +366,7 @@ fun ReadingSessionScreen(
                             onRetryAiFeedback = { sId -> viewModel.retrySentenceAiFeedback(sId) },
                             onStartRetryWrong = { viewModel.startRetryWrongWords() },
                             onFinishRetryWrong = { viewModel.finishRetryWrongWords() },
-                            onNext = { viewModel.selectStep(ReadingStep.DICTATION) }
+                            onNext = { viewModel.advanceFromCorrectToDictation() }
                         )
                         ReadingStep.DICTATION -> RoundDictationStepContent(
                             state = state,
@@ -337,7 +384,7 @@ fun ReadingSessionScreen(
                             onStage3Submit = { viewModel.onDictationStage3Submit() },
                             onRetryStage = { viewModel.onDictationRetryStage() },
                             onAdvance = { viewModel.onDictationAdvance() },
-                            onSkipToFinish = { viewModel.selectStep(ReadingStep.FINISH) }
+                            onSkipToFinish = { viewModel.advanceFromDictationToFinish() }
                         )
                         ReadingStep.FINISH -> RoundFinishStepContent(
                             state = state,
@@ -359,10 +406,15 @@ fun ReadingSessionScreen(
     }
 }
 
+private val LockedStepGrey = Color(0xFFECEEF2)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ReadingStepper(
     currentStep: ReadingStep,
-    onSelectStep: (ReadingStep) -> Unit
+    maxReachedStepIndex: Int,
+    onSelectStep: (ReadingStep) -> Unit,
+    onLongPressLockedStep: (ReadingStep) -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -372,16 +424,22 @@ private fun ReadingStepper(
     ) {
         ReadingStep.entries.forEach { step ->
             val selected = step == currentStep
-            val completed = step.index < currentStep.index
+            val locked = !canChildSelectStep(step.index, maxReachedStepIndex)
+            val completed = !locked && step.index < currentStep.index
+            val lockedContentColor = MutedNavy.copy(alpha = 0.65f)
             Surface(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable { onSelectStep(step) }
+                    .combinedClickable(
+                        onClick = { onSelectStep(step) },
+                        onLongClick = if (locked) ({ onLongPressLockedStep(step) }) else null
+                    )
                     .testTag("reading_step_${step.name}"),
                 color = when {
                     selected -> LearnerBlue
                     completed -> CalmGreenContainer
+                    locked -> LockedStepGrey
                     else -> WarmSurface
                 },
                 border = BorderStroke(
@@ -389,6 +447,7 @@ private fun ReadingStepper(
                     when {
                         selected -> LearnerBlue
                         completed -> CalmGreen.copy(alpha = 0.4f)
+                        locked -> MutedNavy.copy(alpha = 0.22f)
                         else -> WarmBorder
                     }
                 )
@@ -397,21 +456,38 @@ private fun ReadingStepper(
                     modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = "${step.index + 1}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = when {
-                            selected -> WarmSurface
-                            completed -> CalmGreen
-                            else -> MutedNavy
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "${step.index + 1}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when {
+                                selected -> WarmSurface
+                                completed -> CalmGreen
+                                locked -> lockedContentColor
+                                else -> MutedNavy
+                            }
+                        )
+                        if (locked) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "مقفلة",
+                                tint = lockedContentColor,
+                                modifier = Modifier
+                                    .size(11.dp)
+                                    .testTag("reading_step_lock_${step.name}")
+                            )
                         }
-                    )
+                    }
                     Text(
                         text = step.labelAr,
                         style = MaterialTheme.typography.labelLarge,
                         color = when {
                             selected -> WarmSurface
                             completed -> CalmGreen
+                            locked -> lockedContentColor
                             else -> DeepNavy
                         },
                         maxLines = 1
@@ -420,6 +496,129 @@ private fun ReadingStepper(
             }
         }
     }
+}
+
+@Composable
+private fun ParentSkipPinDialog(
+    dialogState: ParentSkipDialogState,
+    onDismiss: () -> Unit,
+    onRefreshLockout: () -> Unit,
+    onSubmitPin: (String) -> Unit
+) {
+    var pinInput by remember(dialogState.targetStep, dialogState.failedAttempts) {
+        mutableStateOf("")
+    }
+
+    if (dialogState.isLockedOut) {
+        LaunchedEffect(dialogState.isLockedOut) {
+            while (true) {
+                delay(500L)
+                onRefreshLockout()
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = WarmSurface,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Lock,
+                    contentDescription = null,
+                    tint = MutedNavy,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = PARENT_SKIP_DIALOG_TITLE_AR,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = DeepNavy
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!dialogState.isPinConfigured) {
+                    Text(
+                        text = dialogState.errorOrInfoMessageAr.orEmpty(),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = DeepNavy,
+                        modifier = Modifier.testTag("parent_skip_no_pin_message")
+                    )
+                } else {
+                    Text(
+                        text = "أدخل الرقم السري (4 أرقام) للانتقال إلى خطوة «${dialogState.targetStep.labelAr}».",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MutedNavy
+                    )
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) pinInput = it },
+                        label = { Text("الرقم السري (4 أرقام)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        enabled = !dialogState.isLockedOut,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("parent_skip_pin_input")
+                    )
+                    if (!dialogState.errorOrInfoMessageAr.isNullOrBlank()) {
+                        Surface(
+                            color = CalmAmberContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, CalmAmber.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("parent_skip_pin_message")
+                        ) {
+                            Text(
+                                text = dialogState.errorOrInfoMessageAr,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = DeepNavy,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (!dialogState.isPinConfigured) {
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(containerColor = LearnerBlue),
+                    modifier = Modifier.testTag("parent_skip_close_button")
+                ) {
+                    Text("حسنًا")
+                }
+            } else {
+                Button(
+                    onClick = { onSubmitPin(pinInput) },
+                    enabled = !dialogState.isLockedOut && pinInput.length == 4,
+                    colors = ButtonDefaults.buttonColors(containerColor = LearnerBlue),
+                    modifier = Modifier.testTag("parent_skip_confirm_button")
+                ) {
+                    Text("تخطّي")
+                }
+            }
+        },
+        dismissButton = if (dialogState.isPinConfigured) {
+            {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("parent_skip_cancel_button")
+                ) {
+                    Text("إلغاء", color = MutedNavy)
+                }
+            }
+        } else {
+            null
+        }
+    )
 }
 
 @Composable
@@ -1191,7 +1390,11 @@ private fun ReadStepContent(
             onRetryFeedback = onRetryAiFeedback
         )
 
-        val isLastSentence = state.readSentenceIdx + 1 >= state.roundSentences.size
+        val nextUnattemptedIdx = findNextUnattemptedSentenceIndex(
+            roundSentenceIds = state.roundSentences.map { it.id },
+            attemptedSentenceIds = state.sentenceAttempts.map { it.sentenceId }.toSet(),
+            currentSentenceIdx = state.readSentenceIdx
+        )
         Button(
             onClick = onNextSentenceOrNextStep,
             modifier = Modifier
@@ -1200,17 +1403,20 @@ private fun ReadStepContent(
                 .testTag("read_next_sentence_button")
         ) {
             Text(
-                if (isLastSentence) {
+                if (nextUnattemptedIdx == null) {
                     "المتابعة"
                 } else {
-                    "الجملة التالية (${state.readSentenceIdx + 2} من ${state.roundSentences.size})"
+                    "الجملة التالية (${nextUnattemptedIdx + 1} من ${state.roundSentences.size})"
                 },
                 style = MaterialTheme.typography.titleMedium
             )
         }
     }
 
-    if (state.sentenceAttempts.isNotEmpty() && currentAttempt == null) {
+    if (state.sentenceAttempts.isNotEmpty() &&
+        currentAttempt == null &&
+        canChildSelectStep(ReadingStep.CORRECT.index, state.maxReachedStepIndex)
+    ) {
         OutlinedButton(
             onClick = onGoToCorrect,
             modifier = Modifier.fillMaxWidth()
