@@ -124,6 +124,13 @@ private enum class ParentTab(val labelAr: String) {
     SETTINGS("الإعدادات")
 }
 
+internal const val CHILD_DATA_CONSENT_NOTICE_AR =
+    "عند تشغيل الذكاء الاصطناعي يُرسَل صوت الطفل إلى خدمة Gemini من Google لتصحيح القراءة. " +
+        "مع المفتاح المجاني قد تستخدم Google هذه البيانات لتحسين خدماتها، وقد يراجعها موظفون. " +
+        "مع مفتاح مدفوع (مفعّل عليه الفوترة) لا تُستخدم للتدريب. " +
+        "لا يُرسل أي شيء قبل موافقتك."
+internal const val CHILD_DATA_CONSENT_SWITCH_LABEL_AR = "أوافق على إرسال صوت الطفل إلى Gemini"
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ParentAreaScreen(
@@ -133,8 +140,34 @@ fun ParentAreaScreen(
     onOpenLab: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val showConsentPrompt by viewModel.showChildDataConsentPrompt.collectAsStateWithLifecycle()
     var selectedTab by remember(openAiSetup) {
         mutableStateOf(if (openAiSetup) ParentTab.SETTINGS else ParentTab.OVERVIEW)
+    }
+
+    if (showConsentPrompt) {
+        AlertDialog(
+            onDismissRequest = { viewModel.postponeChildDataConsentPrompt() },
+            modifier = Modifier.testTag("child_data_consent_dialog"),
+            title = { Text("إرسال صوت الطفل إلى Gemini") },
+            text = { Text(CHILD_DATA_CONSENT_NOTICE_AR) },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.setChildDataAiConsent(true) },
+                    modifier = Modifier.testTag("child_data_consent_accept")
+                ) {
+                    Text("أوافق")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.postponeChildDataConsentPrompt() },
+                    modifier = Modifier.testTag("child_data_consent_later")
+                ) {
+                    Text("لاحقًا")
+                }
+            }
+        )
     }
 
     Scaffold(
@@ -259,6 +292,7 @@ fun ParentAreaScreen(
                                 onToggleAdvancedDictation = { viewModel.setAdvancedDictationEnabled(it) },
                                 onToggleKeepRecordings = { viewModel.setKeepDiagnosticRecordings(it) },
                                 onToggleAi = { viewModel.setAiEnabled(it) },
+                                onToggleChildDataConsent = { viewModel.setChildDataAiConsent(it) },
                                 onActivateAiOnboarding = { key, cfg ->
                                     viewModel.activateAiOnboarding(key, cfg)
                                 },
@@ -388,7 +422,7 @@ private fun ParentOverviewContent(
         )
     }
 
-    if (state.settings.hasApiKey) {
+    if (state.settings.childDataAiAllowed) {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -814,6 +848,7 @@ private fun ParentSettingsContent(
     onToggleAdvancedDictation: (Boolean) -> Unit,
     onToggleKeepRecordings: (Boolean) -> Unit,
     onToggleAi: (Boolean) -> Unit,
+    onToggleChildDataConsent: (Boolean) -> Unit,
     onActivateAiOnboarding: (String, GeminiModelsConfig) -> Unit,
     onSaveApiKey: (String) -> Unit,
     onTestConnection: (GeminiModelsConfig) -> Unit,
@@ -1010,6 +1045,48 @@ private fun ParentSettingsContent(
                     enabled = state.settings.hasApiKey,
                     modifier = Modifier.testTag("settings_ai_switch")
                 )
+            }
+
+            Surface(
+                color = if (state.settings.childDataAiConsent) CalmGreenContainer else CalmAmberContainer,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (state.settings.childDataAiConsent) CalmGreen.copy(alpha = 0.4f) else CalmAmber.copy(alpha = 0.5f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("child_data_consent_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = CHILD_DATA_CONSENT_NOTICE_AR,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = DeepNavy
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = CHILD_DATA_CONSENT_SWITCH_LABEL_AR,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DeepNavy,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = state.settings.childDataAiConsent,
+                            onCheckedChange = onToggleChildDataConsent,
+                            modifier = Modifier.testTag("child_data_consent_switch")
+                        )
+                    }
+                }
             }
 
             if (state.settings.hasApiKey && state.settings.aiEnabled) {

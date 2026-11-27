@@ -3,6 +3,7 @@ package com.example.data.ai
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import com.example.data.local.prefs.AppSettings
 import com.example.data.local.prefs.KeystoreCrypto
 import com.example.data.local.prefs.SettingsDataStore
 import com.example.data.speech.AudioSpeechGate
@@ -66,6 +67,31 @@ data class GeminiModelInfo(
     val supportedMethods: Set<String> = emptySet(),
     val displayName: String = ""
 )
+
+/**
+ * Central, side-effect-free access rules for Gemini calls.
+ * - Every call needs AI enabled (and a key, checked by the provider).
+ * - Calls that upload child-generated audio/images additionally need the parent's explicit consent.
+ */
+internal object GeminiAccessGuard {
+    const val AI_DISABLED_MESSAGE_AR = "ميزات الذكاء الاصطناعي متوقفة حاليًا في الإعدادات."
+    const val MISSING_KEY_MESSAGE_AR = "لم يُدخَل مفتاح Gemini في إعدادات وليّ الأمر."
+    const val CHILD_DATA_CONSENT_MESSAGE_AR =
+        "لم يوافق وليّ الأمر على إرسال صوت الطفل أو صوره إلى Gemini؛ يعمل التطبيق على الجهاز فقط."
+
+    enum class Denial(val logCode: String, val messageAr: String) {
+        AI_DISABLED("ai_disabled", AI_DISABLED_MESSAGE_AR),
+        CHILD_DATA_CONSENT_MISSING("child_data_consent_missing", CHILD_DATA_CONSENT_MESSAGE_AR),
+        MISSING_KEY("missing_key", MISSING_KEY_MESSAGE_AR)
+    }
+
+    /** Returns null when the call may proceed (key presence is checked separately), else the reason. */
+    fun checkSettings(settings: AppSettings, requiresChildDataConsent: Boolean): Denial? = when {
+        !settings.aiEnabled -> Denial.AI_DISABLED
+        requiresChildDataConsent && !settings.childDataAiConsent -> Denial.CHILD_DATA_CONSENT_MISSING
+        else -> null
+    }
+}
 
 internal object PreferIpv4Dns : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
@@ -1160,25 +1186,32 @@ class GeminiProvider(
         val actualModelId: String = ""
     )
 
-    private suspend fun requireKeyAndEnabled(operation: String, modelId: String): Result<String> {
-        val settings = settingsDataStore.settingsFlow.first()
-        if (!settings.aiEnabled) {
-            logDiagWarn("FAIL stage=$operation model=${GeminiRequestBuilder.cleanModelId(modelId)} status=ai_disabled elapsedMs=0ms")
-            return Result.failure(IllegalStateException("ميزات الذكاء الاصطناعي متوقفة حاليًا في الإعدادات."))
-        }
-        val key = settingsDataStore.getDecryptedApiKey()
-        if (key.isBlank()) {
-            logDiagWarn("FAIL stage=$operation model=${GeminiRequestBuilder.cleanModelId(modelId)} status=missing_key elapsedMs=0ms")
-            return Result.failure(IllegalStateException("لم يُدخَل مفتاح Gemini في إعدادات وليّ الأمر."))
-        }
-        return Result.success(key)
-    }
+    private suspend fun requireKeyAndEnabled(operation: String, modelId: String): Result<String> =
+        requireAccess(operation, modelId, requiresChildDataConsent = false)
 
-    private suspend fun requireKeyOnly(operation: String, modelId: String): Result<String> {
+    /**
+     * For every call that uploads child-generated audio or images. Fails fast (no key read, no network)
+     * unless AI is enabled AND the parent consented to sending the child's data to Gemini.
+     */
+    private suspend fun requireKeyEnabledAndChildConsent(operation: String, modelId: String): Result<String> =
+        requireAccess(operation, modelId, requiresChildDataConsent = true)
+
+    private suspend fun requireAccess(
+        operation: String,
+        modelId: String,
+        requiresChildDataConsent: Boolean
+    ): Result<String> {
+        val settings = settingsDataStore.settingsFlow.first()
+        val denial = GeminiAccessGuard.checkSettings(settings, requiresChildDataConsent)
+        if (denial != null) {
+            logDiagWarn("FAIL stage=$operation model=${GeminiRequestBuilder.cleanModelId(modelId)} status=${denial.logCode} elapsedMs=0ms")
+            return Result.failure(IllegalStateException(denial.messageAr))
+        }
         val key = settingsDataStore.getDecryptedApiKey()
         if (key.isBlank()) {
-            logDiagWarn("FAIL stage=$operation model=${GeminiRequestBuilder.cleanModelId(modelId)} status=missing_key elapsedMs=0ms")
-            return Result.failure(IllegalStateException("لم يُدخَل مفتاح Gemini في إعدادات وليّ الأمر."))
+            val missing = GeminiAccessGuard.Denial.MISSING_KEY
+            logDiagWarn("FAIL stage=$operation model=${GeminiRequestBuilder.cleanModelId(modelId)} status=${missing.logCode} elapsedMs=0ms")
+            return Result.failure(IllegalStateException(missing.messageAr))
         }
         return Result.success(key)
     }
@@ -1307,7 +1340,7 @@ class GeminiProvider(
 
     override suspend fun transcribeAudio(wavFile: File, modelId: String): Result<String> =
         withContext(Dispatchers.IO) {
-            val apiKey = requireKeyAndEnabled("transcribe", modelId).getOrElse {
+            val apiKey = requireKeyEnabledAndChildConsent("transcribe", modelId).getOrElse {
                 return@withContext Result.failure(it)
             }
             if (!wavFile.exists()) {
@@ -1485,7 +1518,7 @@ $perWordLines
         aggregatedReport: String,
         modelId: String
     ): Result<String> = withContext(Dispatchers.IO) {
-        val apiKey = requireKeyOnly("parent_summary", modelId).getOrElse {
+        val apiKey = requireKeyAndEnabled("parent_summary", modelId).getOrElse {
             return@withContext Result.failure(it)
         }
         val prompt = """
@@ -1525,7 +1558,7 @@ $aggregatedReport
         expectedText: String,
         modelId: String
     ): Result<PaperAnalysisResult> = withContext(Dispatchers.IO) {
-        val apiKey = requireKeyAndEnabled("paper_vision", modelId).getOrElse {
+        val apiKey = requireKeyEnabledAndChildConsent("paper_vision", modelId).getOrElse {
             return@withContext Result.failure(it)
         }
         if (!imageFile.exists()) {

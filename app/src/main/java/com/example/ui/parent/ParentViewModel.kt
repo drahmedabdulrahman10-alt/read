@@ -90,6 +90,19 @@ class ParentViewModel(
     private val notificationPermissionDenied = MutableStateFlow(false)
     private val connectionTestState = MutableStateFlow(ConnectionTestBundle())
     private val smartSummaryState = MutableStateFlow(SmartSummaryBundle())
+    private val consentPromptRequested = MutableStateFlow(false)
+
+    /** True while the consent notice dialog should be shown (AI on, key present, no consent yet). */
+    val showChildDataConsentPrompt: StateFlow<Boolean> = combine(
+        consentPromptRequested,
+        settingsDataStore.settingsFlow
+    ) { requested, settings ->
+        requested && settings.aiEnabled && settings.hasApiKey && !settings.childDataAiConsent
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = false
+    )
 
     private val coreFlows = combine(
         isUnlocked,
@@ -241,12 +254,27 @@ class ParentViewModel(
     fun setAiEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsDataStore.setAiEnabled(enabled)
+            if (enabled) consentPromptRequested.value = true
         }
+    }
+
+    /** Parent's explicit choice about sending the child's voice/photos to Gemini. Effective immediately. */
+    fun setChildDataAiConsent(consent: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setChildDataAiConsent(consent)
+            consentPromptRequested.value = false
+        }
+    }
+
+    /** "لاحقًا": keeps AI features that don't need child data working; consent stays off. */
+    fun postponeChildDataConsentPrompt() {
+        consentPromptRequested.value = false
     }
 
     fun saveApiKey(rawKey: String) {
         viewModelScope.launch {
             settingsDataStore.setApiKey(rawKey)
+            if (rawKey.isNotBlank()) consentPromptRequested.value = true
             aiProvider.resetTtsQuotaCooldown()
             connectionTestState.value = ConnectionTestBundle()
             statusMessage.value = if (rawKey.isBlank()) {
@@ -273,6 +301,7 @@ class ParentViewModel(
             connectionTestState.value = ConnectionTestBundle(isTesting = false, results = results)
             if (isConnectionSufficient(results, config)) {
                 settingsDataStore.activateAiAndBothMode()
+                consentPromptRequested.value = true
                 statusMessage.value = "تم تفعيل الذكاء الاصطناعي وضبط الاستماع على وضع «الاثنان» تلقائيًا."
             } else {
                 statusMessage.value = "تعذّر تفعيل الذكاء الاصطناعي؛ تحقّق من صحة المفتاح والاتصال بالإنترنت."
@@ -288,6 +317,7 @@ class ParentViewModel(
             connectionTestState.value = ConnectionTestBundle(isTesting = false, results = results)
             if (isConnectionSufficient(results, config)) {
                 settingsDataStore.activateAiAndBothMode()
+                consentPromptRequested.value = true
                 statusMessage.value = "نجح الاتصال! تم تفعيل الذكاء الاصطناعي وضبط الاستماع على وضع «الاثنان»."
             }
         }

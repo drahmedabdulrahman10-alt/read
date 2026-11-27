@@ -62,11 +62,12 @@ class ReadingCoordinator(
             }
             onLivePartial(partial)
         }
-        val aiReady = settings.aiEnabled && settings.hasApiKey
+        // Child audio may only leave the device when AI is on, a key exists AND the parent consented.
         val requestedMode = settings.engineMode
         val isApi33Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
-        if (!aiReady) {
+        fun startDeviceOnlyCapture() {
+            // Live on-device recognition: no WAV is recorded, nothing can reach Gemini.
             usingWavCapture = false
             activeMode = SpeechEngineMode.DEVICE
             activeNote = null
@@ -77,33 +78,15 @@ class ReadingCoordinator(
                 onRmsLevel = onRmsLevel,
                 expectedText = expectedText
             )
+        }
+
+        if (usesLiveDeviceCapture(settings)) {
+            startDeviceOnlyCapture()
             return
         }
 
         when (requestedMode) {
-            SpeechEngineMode.DEVICE -> {
-                if (isApi33Plus) {
-                    usingWavCapture = true
-                    activeMode = SpeechEngineMode.DEVICE
-                    activeNote = null
-                    activeWavFile = wavRecorder.startRecording(
-                        filePrefix = "reading",
-                        onReady = onMicReady,
-                        onRmsLevel = onRmsLevel
-                    )
-                } else {
-                    usingWavCapture = false
-                    activeMode = SpeechEngineMode.DEVICE
-                    activeNote = null
-                    activeLiveSession = deviceListener.startLiveContinuousSession(
-                        scope = scope,
-                        onPartialSegment = partialCallback,
-                        onReady = onMicReady,
-                        onRmsLevel = onRmsLevel,
-                        expectedText = expectedText
-                    )
-                }
-            }
+            SpeechEngineMode.DEVICE -> startDeviceOnlyCapture()
             SpeechEngineMode.GEMINI -> {
                 usingWavCapture = true
                 activeMode = SpeechEngineMode.GEMINI
@@ -202,66 +185,21 @@ class ReadingCoordinator(
                     durationMs = durationMs,
                     initialNote = initialNote
                 )
-                if (ArabicTextUtils.normalizeForReading(devCapture.primaryTranscript).isBlank() && wavExists) {
-                    if (speechMetrics != null && !speechMetrics.hasSpeech) {
-                        val metricsTag = formatMetricsTag(speechMetrics)
-                        logDiag("ENERGY_GATE mode=DEVICE action=skip_gemini $metricsTag")
-                        val note = listOfNotNull(
-                            initialNote,
-                            "بوابة الصوت: لم يُلتقَط كلام واضح ($metricsTag)"
-                        ).joinToString(" | ").ifBlank { null }
-                        return devCapture.copy(
-                            engineNote = note,
-                            errorMessage = SILENCE_RETRY_MESSAGE_AR
-                        )
-                    }
-                    val gem = safeTranscribe(geminiListener, wavFile)
-                    if (ArabicTextUtils.normalizeForReading(gem.primary).isNotBlank()) {
-                        val voicedMs = speechMetrics?.voicedDurationMs ?: durationMs
-                        if (AudioSpeechGate.isUnreliableGeminiTranscript(
-                                expectedSentence = expectedText,
-                                geminiTranscript = gem.primary,
-                                deviceTranscript = null,
-                                voicedDurationMs = voicedMs
-                            )
-                        ) {
-                            logDiag("HALLUCINATION_GUARD mode=DEVICE action=reject_unreliable voicedMs=$voicedMs")
-                            val note = listOfNotNull(
-                                initialNote,
-                                "تفريغ غير موثوق (تطابق=0، صوت=${voicedMs}ms)؛ طُلب إعادة المحاولة"
-                            ).joinToString(" | ").ifBlank { null }
-                            return ReadingCaptureResult(
-                                effectiveMode = SpeechEngineMode.BOTH,
-                                primaryTranscript = "",
-                                alternatives = emptyList(),
-                                deviceTranscript = null,
-                                geminiTranscript = gem.primary,
-                                wavFileName = wavName,
-                                durationMs = durationMs,
-                                engineNote = note,
-                                errorMessage = SILENCE_RETRY_MESSAGE_AR,
-                                lowConfidence = true
-                            )
-                        }
-                        val note = listOfNotNull(
-                            initialNote,
-                            "محرّك الجهاز لم يُرجع نصًا؛ تم التقييم عبر Gemini"
-                        ).joinToString(" | ").ifBlank { null }
-                        return ReadingCaptureResult(
-                            effectiveMode = SpeechEngineMode.BOTH,
-                            primaryTranscript = gem.primary,
-                            alternatives = gem.alternatives.ifEmpty { listOf(gem.primary) },
-                            deviceTranscript = null,
-                            geminiTranscript = gem.primary,
-                            wavFileName = wavName,
-                            durationMs = durationMs,
-                            engineNote = note,
-                            errorMessage = null,
-                            lowConfidence = true
-                        )
-                    }
+                // DEVICE must never send audio to Gemini: a blank local result is a calm retry.
+                if (ArabicTextUtils.normalizeForReading(devCapture.primaryTranscript).isBlank()) {
+                    val metricsNote = speechMetrics
+                        ?.takeIf { !it.hasSpeech }
+                        ?.let { "بوابة الصوت: لم يُلتقَط كلام واضح (${formatMetricsTag(it)})" }
+                    logDiag("DEVICE_ONLY mode=DEVICE blank_result action=retry (no Gemini upload)")
+                    devCapture.copy(
+                        engineNote = listOfNotNull(devCapture.engineNote, metricsNote)
+                            .joinToString(" | ")
+                            .ifBlank { null },
+                        errorMessage = SILENCE_RETRY_MESSAGE_AR
+                    )
+                } else {
+                    devCapture
                 }
-                devCapture
             }
             SpeechEngineMode.GEMINI -> {
                 if (wavExists && speechMetrics != null && !speechMetrics.hasSpeech) {
@@ -519,5 +457,15 @@ class ReadingCoordinator(
 
     companion object {
         const val SILENCE_RETRY_MESSAGE_AR = "لم أسمعك جيدًا، أعِد المحاولة"
+
+        /**
+         * True when capture must stay on-device (live recognition, no WAV recorded):
+         * AI off, no key, no parental consent for child audio, or the parent chose DEVICE.
+         * Independent of the Android API level.
+         */
+        internal fun usesLiveDeviceCapture(settings: AppSettings): Boolean {
+            val canSendChildAudio = settings.aiEnabled && settings.hasApiKey && settings.childDataAiConsent
+            return !canSendChildAudio || settings.engineMode == SpeechEngineMode.DEVICE
+        }
     }
 }

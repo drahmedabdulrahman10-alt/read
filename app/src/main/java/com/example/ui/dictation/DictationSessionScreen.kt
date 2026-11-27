@@ -1056,7 +1056,7 @@ private fun PaperDictationContent(
             }
         }
 
-        if (state.settings.aiEnabled && state.settings.hasApiKey) {
+        if (state.settings.childDataAiAllowed) {
             OutlinedButton(
                 onClick = onRequestAiSuggestions,
                 enabled = !state.isLoadingSuggestions,

@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.GeminiModelsConfig
@@ -41,8 +42,18 @@ data class AppSettings(
     val advancedDictationEnabled: Boolean = false,
     val keepDiagnosticRecordings: Boolean = false,
     val readingListenerDefault: ReadingListenerDefaultPreference = ReadingListenerDefaultPreference.ASK_EVERY_TIME,
-    val lastReadingListenerMode: ReadingListenerMode? = null
-)
+    val lastReadingListenerMode: ReadingListenerMode? = null,
+    /** Parent's explicit consent to send the child's voice/photos to Gemini. Default: no. */
+    val childDataAiConsent: Boolean = false,
+    val childDataAiConsentAtMs: Long = 0L
+) {
+    /**
+     * True only when AI is on, a key exists AND the parent consented to child data leaving the device.
+     * Gate for every feature that uploads child audio/photos or shows the smart summary.
+     */
+    val childDataAiAllowed: Boolean
+        get() = aiEnabled && hasApiKey && childDataAiConsent
+}
 
 class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
     constructor(context: Context) : this(context.appDataStore)
@@ -73,6 +84,8 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
         val KEEP_DIAGNOSTIC_RECORDINGS = booleanPreferencesKey("keep_diagnostic_recordings")
         val READING_LISTENER_DEFAULT = stringPreferencesKey("reading_listener_default")
         val LAST_READING_LISTENER_MODE = stringPreferencesKey("last_reading_listener_mode")
+        val CHILD_DATA_AI_CONSENT = booleanPreferencesKey("child_data_ai_consent")
+        val CHILD_DATA_AI_CONSENT_AT_MS = longPreferencesKey("child_data_ai_consent_at_ms")
     }
 
     val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
@@ -150,7 +163,13 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
                 ?.let { name -> ReadingListenerDefaultPreference.entries.firstOrNull { it.name == name } }
                 ?: ReadingListenerDefaultPreference.ASK_EVERY_TIME,
             lastReadingListenerMode = prefs[Keys.LAST_READING_LISTENER_MODE]
-                ?.let { name -> ReadingListenerMode.entries.firstOrNull { it.name == name } }
+                ?.let { name -> ReadingListenerMode.entries.firstOrNull { it.name == name } },
+            childDataAiConsent = prefs[Keys.CHILD_DATA_AI_CONSENT] ?: false,
+            childDataAiConsentAtMs = if (prefs[Keys.CHILD_DATA_AI_CONSENT] == true) {
+                prefs[Keys.CHILD_DATA_AI_CONSENT_AT_MS] ?: 0L
+            } else {
+                0L
+            }
         )
     }
 
@@ -292,6 +311,18 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
     suspend fun setLastReadingListenerMode(mode: ReadingListenerMode) {
         dataStore.edit { prefs ->
             prefs[Keys.LAST_READING_LISTENER_MODE] = mode.name
+        }
+    }
+
+    /** Records (or revokes) the parent's consent to send child audio/photos to Gemini. Takes effect immediately. */
+    suspend fun setChildDataAiConsent(consent: Boolean, nowMs: Long = System.currentTimeMillis()) {
+        dataStore.edit { prefs ->
+            prefs[Keys.CHILD_DATA_AI_CONSENT] = consent
+            if (consent) {
+                prefs[Keys.CHILD_DATA_AI_CONSENT_AT_MS] = nowMs
+            } else {
+                prefs.remove(Keys.CHILD_DATA_AI_CONSENT_AT_MS)
+            }
         }
     }
 

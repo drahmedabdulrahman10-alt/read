@@ -361,17 +361,21 @@ class SpeechAndNarrationResilienceTest {
         bestPartial = DeviceListener.chooseBetterPartial(bestPartial, "الرسم")
         assertEquals("دخل خالد غرفة الرسم", bestPartial)
 
-        // DEVICE mode with recorded WAV grades from Gemini when device transcript is empty and Gemini is reachable
+        // DEVICE mode must NEVER send the recorded WAV to Gemini, even when the device result is blank
         val context = ApplicationProvider.getApplicationContext<Context>()
         val wavFile = writeSineWav(tempFolder.newFile("device_hesitant.wav"), durationMs = 1_000)
         val emptyDevice = object : DeviceListener(context) {
             override suspend fun transcribe(wavFile: File?): EngineTranscript = EngineTranscript(primary = "")
         }
+        var deviceModeGeminiCalls = 0
         val reachableGemini = object : SpeechListener {
-            override suspend fun transcribe(wavFile: File?): EngineTranscript = EngineTranscript(
-                primary = "دخل خالد غرفة الرسم",
-                alternatives = listOf("دخل خالد غرفة الرسم")
-            )
+            override suspend fun transcribe(wavFile: File?): EngineTranscript {
+                deviceModeGeminiCalls++
+                return EngineTranscript(
+                    primary = "دخل خالد غرفة الرسم",
+                    alternatives = listOf("دخل خالد غرفة الرسم")
+                )
+            }
         }
         val coordinator = ReadingCoordinator(
             context = context,
@@ -385,8 +389,10 @@ class SpeechAndNarrationResilienceTest {
             durationMs = 6_000L,
             expectedText = shortSentence
         )
-        assertEquals("دخل خالد غرفة الرسم", capture.primaryTranscript)
-        assertEquals("دخل خالد غرفة الرسم", capture.geminiTranscript)
+        assertEquals(0, deviceModeGeminiCalls)
+        assertEquals("", capture.primaryTranscript)
+        assertEquals(null, capture.geminiTranscript)
+        assertEquals(ReadingCoordinator.SILENCE_RETRY_MESSAGE_AR, capture.errorMessage)
 
         // Lab diagnostics shows actual fallback model used and TTS 429 quota note
         val diagWithFallback = LabViewModel.buildDiagnosticsUi(
