@@ -1,6 +1,7 @@
 package com.example.domain.dictation
 
 import com.example.domain.model.DictationCategory
+import com.example.domain.model.MasteryConfig
 import com.example.domain.model.StoryText
 import com.example.domain.reading.ArabicTextUtils
 import kotlin.random.Random
@@ -154,33 +155,50 @@ object StagedDictationEngine {
     }
 
     /**
-     * Picks [targetCount] target words (default 2) for a specific reading/practice round of a story.
+     * Picks [targetCount] target words (default 2) for one reading round of a story.
+     *
+     * The words come from the sentences the child has JUST read in that round (reading-to-spelling
+     * transfer). `sentenceIndex` on each target is the index in `story.sentences`, so the bundled
+     * story narration plays it. Falls back to the whole story only when the round sentences have
+     * no suitable target word.
      */
     fun selectTargetWordsForRound(
         story: StoryText,
         roundIndex: Int,
-        targetCount: Int = 2
+        targetCount: Int = 2,
+        sentencesPerRound: Int = MasteryConfig.SENTENCES_PER_ROUND
     ): List<DictationTargetWord> {
-        val dictationPool = story.dictationSentences
-            .mapIndexed { idx, item -> selectTargetWordsForSentence(item.text, sentenceIndex = idx, maxTargets = 2) }
-            .flatten()
+        if (story.sentences.isEmpty()) return emptyList()
+        val count = targetCount.coerceAtLeast(1)
+        val perRound = sentencesPerRound.coerceAtLeast(1)
+        val start = (roundIndex.coerceAtLeast(0) * perRound).coerceAtMost(story.sentences.lastIndex)
+        val end = minOf(start + perRound, story.sentences.size)
+
+        fun poolFor(range: IntRange) = range
+            .flatMap { idx -> selectTargetWordsForSentence(story.sentences[idx].text, sentenceIndex = idx, maxTargets = 2) }
             .distinctBy { it.cleanWord }
 
-        val fullPool = if (dictationPool.isNotEmpty()) {
-            dictationPool
-        } else {
-            story.sentences
-                .mapIndexed { idx, s -> selectTargetWordsForSentence(s.text, sentenceIndex = idx, maxTargets = 2) }
-                .flatten()
-                .distinctBy { it.cleanWord }
+        val roundPool = poolFor(start until end)
+        if (roundPool.size >= count) {
+            // Spread the picks over the round's sentences instead of taking two from the first one.
+            val bySentence = roundPool.groupBy { it.sentenceIndex }.values.toList()
+            val picked = mutableListOf<DictationTargetWord>()
+            var layer = 0
+            while (picked.size < count) {
+                var added = false
+                for (group in bySentence) {
+                    val item = group.getOrNull(layer) ?: continue
+                    picked.add(item)
+                    added = true
+                    if (picked.size == count) break
+                }
+                if (!added) break
+                layer++
+            }
+            return picked
         }
-
-        if (fullPool.isEmpty()) return emptyList()
-        val count = targetCount.coerceAtLeast(1)
-        val start = (roundIndex.coerceAtLeast(0) * count) % fullPool.size
-        return List(minOf(count, fullPool.size)) { offset ->
-            fullPool[(start + offset) % fullPool.size]
-        }
+        val storyPool = (roundPool + poolFor(story.sentences.indices)).distinctBy { it.cleanWord }
+        return storyPool.take(minOf(count, storyPool.size))
     }
 
     fun selectAllTargetWordsForStory(story: StoryText): List<DictationTargetWord> {

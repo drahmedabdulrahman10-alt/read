@@ -185,10 +185,7 @@ class ParentViewModel(
         val resolvedMap = aux.resolvedMap
         val readingLevel = core.unlockedLevels.maxOrNull() ?: 1
         val dictLevel = repository.allTexts
-            .filter { text ->
-                val modes = progressMap[text.id]?.passedDictationModesCsv.orEmpty()
-                modes.contains(DictationMode.COPIED.name)
-            }
+            .filter { text -> hasPracticedDictation(progressMap[text.id]) }
             .maxOfOrNull { it.level }
             ?.coerceAtLeast(1) ?: 1
 
@@ -784,6 +781,17 @@ class ParentViewModel(
         val summaryText: String? = null,
         val errorAr: String? = null
     )
+
+    companion object {
+        /**
+         * A story counts for the parent's "مستوى الإملاء" when the child passed it (every round
+         * includes the in-lesson dictation step) or finished any advanced dictation mode on it.
+         */
+        internal fun hasPracticedDictation(progress: com.example.data.local.db.TextProgressEntity?): Boolean {
+            if (progress == null) return false
+            return progress.passedReading || progress.passedDictationModesCsv.split(",").any { it.isNotBlank() }
+        }
+    }
 
     class Factory(
         private val context: Context,

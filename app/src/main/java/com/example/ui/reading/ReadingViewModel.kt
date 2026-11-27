@@ -259,7 +259,8 @@ class ReadingViewModel(
     init {
         val story = repository.getTextById(textId)
         if (story != null) {
-            hasExplicitDictationSentences = story.dictationSentences.isNotEmpty()
+            // In-lesson dictation uses the story's own sentences (see selectTargetWordsForRound).
+            hasExplicitDictationSentences = false
             loadRoundIntoState(story, initialRoundIndex)
         }
 

@@ -19,11 +19,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 
-enum class LevelTab {
-    READING,
-    DICTATION
-}
-
 data class HomeUiState(
     val levels: List<Int> = emptyList(),
     val textsByLevel: Map<Int, List<StoryText>> = emptyMap(),
@@ -33,9 +28,7 @@ data class HomeUiState(
     val todayRounds: Int = 0,
     val dailyGoalRounds: Int = MasteryConfig.DAILY_GOAL_ROUNDS_DEFAULT,
     val streakDays: Int = 0,
-    val advancedDictationEnabled: Boolean = false,
-    val imageModel: String = GeminiModelsConfig().imageModel,
-    val selectedTabByLevel: Map<Int, LevelTab> = emptyMap()
+    val imageModel: String = GeminiModelsConfig().imageModel
 )
 
 class HomeViewModel(
@@ -54,17 +47,12 @@ class HomeViewModel(
         .mapNotNull { story -> bundledContent.coverUri(story.id)?.let { story.id to it } }
         .toMap()
 
-    private val selectedTabs = MutableStateFlow(
-        allLevels.associateWith { LevelTab.READING }
-    )
-
     val uiState: StateFlow<HomeUiState> = combine(
         repository.observeProgressMap(),
         repository.observeUnlockedLevels(),
         repository.observeDailyRoundsMap(),
-        selectedTabs,
         settingsDataStore.settingsFlow
-    ) { progressMap, unlockedLevels, dailyRoundsMap, tabs, settings ->
+    ) { progressMap, unlockedLevels, dailyRoundsMap, settings ->
         // Stories the parent hid never reach the child's home screen.
         val grouped = repository.allTexts.groupBy { it.level }
             .mapValues { (_, stories) -> LevelProgressLogic.visibleStories(stories, settings.hiddenStoryIds) }
@@ -85,9 +73,7 @@ class HomeViewModel(
             todayRounds = todayRounds,
             dailyGoalRounds = settings.dailyGoalRounds,
             streakDays = streak,
-            advancedDictationEnabled = settings.advancedDictationEnabled,
-            imageModel = settings.modelsConfig.imageModel,
-            selectedTabByLevel = tabs
+            imageModel = settings.modelsConfig.imageModel
         )
     }.stateIn(
         scope = viewModelScope,
@@ -95,16 +81,9 @@ class HomeViewModel(
         initialValue = HomeUiState(
             levels = allLevels,
             textsByLevel = repository.allTexts.groupBy { it.level },
-            bundledCoverUris = bundledCoversById,
-            selectedTabByLevel = allLevels.associateWith { LevelTab.READING }
+            bundledCoverUris = bundledCoversById
         )
     )
-
-    fun selectTab(level: Int, tab: LevelTab) {
-        selectedTabs.value = selectedTabs.value.toMutableMap().apply {
-            put(level, tab)
-        }
-    }
 
     fun isDictationModeUnlocked(textId: String, mode: DictationMode, progressMap: Map<String, TextProgressEntity>): Boolean {
         if (mode == DictationMode.COPIED) return true

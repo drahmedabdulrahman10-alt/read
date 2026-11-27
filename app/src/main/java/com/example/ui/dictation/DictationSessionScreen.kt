@@ -1,18 +1,5 @@
 package com.example.ui.dictation
 
-import android.Manifest
-import android.content.Context
-import android.content.pm.PackageManager
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35,17 +22,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,6 +41,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -70,22 +54,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
-import com.example.R
 import com.example.domain.model.CharDiffPart
 import com.example.domain.model.DictationInputMethod
 import com.example.domain.model.DictationMode
@@ -96,7 +73,6 @@ import com.example.ui.components.DOWNLOAD_VOICE_ACTION_AR
 import com.example.ui.components.DailySoftCapScreen
 import com.example.ui.components.MovementBreakScreen
 import com.example.ui.components.NO_ARABIC_VOICE_MESSAGE_AR
-import com.example.ui.components.PermissionRationaleCard
 import com.example.ui.components.PracticeSessionLifecycleTracker
 import com.example.ui.components.TtsArabicNoticeCard
 import com.example.ui.components.UnreviewedBadge
@@ -116,7 +92,6 @@ import com.example.ui.theme.StoryArabicFontFamily
 import com.example.ui.theme.WarmBorder
 import com.example.ui.theme.WarmOffWhite
 import com.example.ui.theme.WarmSurface
-import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -138,33 +113,6 @@ fun DictationSessionScreen(
             onContinueAnyway = { viewModel.continuePastSoftCap() }
         )
         return
-    }
-
-    var hasCameraPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED
-        )
-    }
-
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasCameraPermission = granted
-        if (granted) {
-            viewModel.setShowCameraCapture(true)
-        }
-    }
-
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            val copied = copyUriToPaperFile(context, uri)
-            if (copied != null) {
-                viewModel.onPaperPhotoCaptured(copied)
-            }
-        }
     }
 
     if (state.story != null) {
@@ -233,17 +181,6 @@ fun DictationSessionScreen(
             )
         }
     ) { innerPadding ->
-        if (state.showCameraCapture && hasCameraPermission) {
-            CameraXCaptureView(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                onPhotoCaptured = { file -> viewModel.onPaperPhotoCaptured(file) },
-                onCancel = { viewModel.setShowCameraCapture(false) }
-            )
-            return@Scaffold
-        }
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -337,28 +274,12 @@ fun DictationSessionScreen(
                     DictationInputMethod.PAPER -> {
                         PaperDictationContent(
                             state = state,
-                            hasCameraPermission = hasCameraPermission,
                             onSpeak = { isReplay -> viewModel.speakCurrentSentence(isReplay) },
                             onTapWord = { word -> viewModel.speakWord(word) },
                             onToggleSlow = { viewModel.toggleSlowMode() },
-                            onObservedReady = { viewModel.markObservedReady() },
                             onNextAudioSentence = { viewModel.goToNextScreenSentence() },
-                            onOpenCamera = {
-                                if (hasCameraPermission) {
-                                    viewModel.setShowCameraCapture(true)
-                                } else {
-                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                }
-                            },
-                            onPickPhoto = {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
+                            onReveal = { viewModel.revealPaperAnswer() },
                             onToggleWordWrong = { pos -> viewModel.togglePaperWordWrong(pos) },
-                            onRequestAiSuggestions = { viewModel.requestPaperAiSuggestions() },
-                            onAcceptSuggestion = { viewModel.acceptPaperSuggestion(it) },
-                            onRejectSuggestion = { viewModel.rejectPaperSuggestion(it) },
                             onFinishPaper = { viewModel.finishPaperSession() },
                             onBack = onBack
                         )
@@ -841,22 +762,17 @@ private fun DictationFinalSummary(
 @Composable
 private fun PaperDictationContent(
     state: DictationUiState,
-    hasCameraPermission: Boolean,
     onSpeak: (Boolean) -> Unit,
     onTapWord: (String) -> Unit,
     onToggleSlow: () -> Unit,
-    onObservedReady: () -> Unit,
     onNextAudioSentence: () -> Unit,
-    onOpenCamera: () -> Unit,
-    onPickPhoto: () -> Unit,
+    onReveal: () -> Unit,
     onToggleWordWrong: (Int) -> Unit,
-    onRequestAiSuggestions: () -> Unit,
-    onAcceptSuggestion: (com.example.data.ai.PaperMistakeSuggestion) -> Unit,
-    onRejectSuggestion: (com.example.data.ai.PaperMistakeSuggestion) -> Unit,
     onFinishPaper: () -> Unit,
     onBack: () -> Unit
 ) {
     if (state.isSessionFinished) {
+        val wrongCount = state.paperWords.count { it.isMarkedWrong }
         Surface(
             color = CalmGreenContainer,
             shape = RoundedCornerShape(16.dp),
@@ -866,345 +782,132 @@ private fun PaperDictationContent(
                 modifier = Modifier.padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("تم حفظ تصحيح الإملاء الورقي", style = MaterialTheme.typography.titleLarge, color = CalmGreen)
-                val wrongCount = state.paperWords.count { it.isMarkedWrong }
-                Text("عدد الكلمات المحددة للمراجعة: $wrongCount", style = MaterialTheme.typography.bodyLarge, color = DeepNavy)
+                Text("أحسنت! خلّصت الإملاء على الورق", style = MaterialTheme.typography.titleLarge, color = CalmGreen)
+                Text(
+                    text = if (wrongCount == 0) "كل الكلمات صح 👏" else "كلمات هنراجعها سوا: $wrongCount",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = DeepNavy
+                )
             }
         }
-        if (state.paperWords.isNotEmpty()) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = WarmSurface),
-                border = BorderStroke(1.dp, WarmBorder)
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "اضغط على أي كلمة لسماع نطقها:",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MutedNavy
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        state.paperWords.forEach { pw ->
-                            val isSpeaking = !state.speakingWord.isNullOrBlank() &&
-                                ArabicTextUtils.cleanWordForSpeech(pw.word) == state.speakingWord
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = when {
-                                    isSpeaking -> LearnerBlueContainer
-                                    pw.isMarkedWrong -> CorrectionRedContainer
-                                    else -> CalmGreenContainer
-                                },
-                                border = if (isSpeaking) BorderStroke(2.dp, LearnerBlue) else null,
-                                modifier = Modifier.clickable { onTapWord(pw.word) }
-                            ) {
-                                Text(
-                                    text = pw.word,
-                                    fontFamily = StoryArabicFontFamily,
-                                    fontSize = 20.sp,
-                                    color = when {
-                                        isSpeaking -> LearnerBlue
-                                        pw.isMarkedWrong -> CorrectionRed
-                                        else -> CalmGreen
-                                    },
-                                    fontWeight = if (isSpeaking) FontWeight.Bold else FontWeight.Normal,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-            Text("العودة إلى المسار")
+        Button(
+            onClick = onBack,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+        ) {
+            Text("العودة إلى المسار", style = MaterialTheme.typography.titleMedium)
         }
         return
     }
 
-    val currentSentence = state.sentences.getOrNull(state.currentIndex)
-    if (currentSentence != null) {
+    if (!state.paperRevealed) {
+        val currentSentence = state.sentences.getOrNull(state.currentIndex)
         Text(
-            text = "استمع للجمل واكتبها على الورق، ثم التقط صورة للورقة للمقارنة:",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MutedNavy
+            text = "هات ورقة وقلم ✍️ اسمع الجملة واكتبها على الورق. لما تخلّص كل الجمل دوس «خلّصت».",
+            style = MaterialTheme.typography.bodyLarge,
+            color = DeepNavy
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = { onSpeak(false) },
-                modifier = Modifier.weight(1f)
+        if (currentSentence != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("اسمع الجملة ${state.currentIndex + 1}/${state.sentences.size}")
-            }
-            if (state.mode != DictationMode.TEST) {
-                OutlinedButton(onClick = onToggleSlow) {
-                    Text(if (state.slowMode) "أبطأ ✓" else "أبطأ")
+                Button(
+                    onClick = { onSpeak(false) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(54.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("اسمع الجملة ${state.currentIndex + 1} من ${state.sentences.size}")
+                }
+                if (state.mode != DictationMode.TEST) {
+                    OutlinedButton(onClick = onToggleSlow, modifier = Modifier.height(54.dp)) {
+                        Text(if (state.slowMode) "أبطأ ✓" else "أبطأ")
+                    }
                 }
             }
             if (state.currentIndex + 1 < state.sentences.size) {
-                OutlinedButton(onClick = onNextAudioSentence) {
-                    Text("التالية")
-                }
-            }
-        }
-    }
-
-    if (!hasCameraPermission) {
-        PermissionRationaleCard(
-            title = "تصوير ورقة الإملاء",
-            rationale = stringResource(R.string.camera_permission_rationale),
-            onRequestClick = onOpenCamera,
-            onSecondaryClick = onPickPhoto,
-            secondaryLabel = "اختيار صورة من الجهاز"
-        )
-    } else {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Button(
-                onClick = onOpenCamera,
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(Icons.Filled.CameraAlt, contentDescription = null)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("تصوير الورقة")
-            }
-            OutlinedButton(
-                onClick = onPickPhoto,
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(Icons.Filled.PhotoLibrary, contentDescription = null)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("اختيار صورة")
-            }
-        }
-    }
-
-    val photo = state.paperPhotoFile
-    if (photo != null && photo.exists()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Photo side
-            Card(
-                modifier = Modifier.weight(1f),
-                colors = CardDefaults.cardColors(containerColor = WarmSurface),
-                border = BorderStroke(1.dp, WarmBorder)
-            ) {
-                AsyncImage(
-                    model = photo,
-                    contentDescription = "صورة ورقة الإملاء",
+                OutlinedButton(
+                    onClick = onNextAudioSentence,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(220.dp),
-                    contentScale = ContentScale.Fit
-                )
-            }
-
-            // Word-by-word correct text beside the photo
-            Card(
-                modifier = Modifier.weight(1f),
-                colors = CardDefaults.cardColors(containerColor = WarmSurface),
-                border = BorderStroke(1.dp, WarmBorder)
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .height(52.dp)
                 ) {
-                    Text(
-                        text = "اضغط على أي كلمة بها خطأ:",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MutedNavy
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Text("الجملة التالية", style = MaterialTheme.typography.titleMedium)
+                }
+            }
+        }
+        Button(
+            onClick = onReveal,
+            colors = ButtonDefaults.buttonColors(containerColor = CalmGreen),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .testTag("paper_reveal_button")
+        ) {
+            Text("خلّصت — ورّيني الصح", style = MaterialTheme.typography.titleMedium)
+        }
+        return
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = WarmSurface),
+        border = BorderStroke(1.dp, WarmBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "قارن الورقة بالكلام ده. اضغط على أي كلمة كتبتها غلط عشان نراجعها بعدين:",
+                style = MaterialTheme.typography.bodyLarge,
+                color = DeepNavy
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                state.paperWords.forEach { pw ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (pw.isMarkedWrong) CalmAmberContainer else WarmOffWhite,
+                        border = BorderStroke(
+                            if (pw.isMarkedWrong) 2.dp else 1.dp,
+                            if (pw.isMarkedWrong) CalmAmber else WarmBorder
+                        ),
+                        modifier = Modifier
+                            .clickable { onToggleWordWrong(pw.position) }
+                            .testTag("paper_word_${pw.position}")
                     ) {
-                        state.paperWords.forEach { pw ->
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (pw.isMarkedWrong) CorrectionRedContainer else WarmOffWhite,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (pw.isMarkedWrong) CorrectionRed else WarmBorder
-                                ),
-                                modifier = Modifier.clickable { onToggleWordWrong(pw.position) }
-                            ) {
-                                Text(
-                                    text = pw.word,
-                                    fontFamily = StoryArabicFontFamily,
-                                    fontSize = 20.sp,
-                                    color = if (pw.isMarkedWrong) CorrectionRed else DeepNavy,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
+                        Text(
+                            text = pw.word,
+                            fontFamily = StoryArabicFontFamily,
+                            fontSize = (state.settings.storyTextSizeSp + 2f).sp,
+                            color = DeepNavy,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
                     }
                 }
             }
-        }
-
-        if (state.settings.childDataAiAllowed) {
-            OutlinedButton(
-                onClick = onRequestAiSuggestions,
-                enabled = !state.isLoadingSuggestions,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (state.isLoadingSuggestions) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("جاري قراءة الورقة...")
-                } else {
-                    Icon(Icons.Filled.AutoAwesome, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("اقترح الأخطاء")
-                }
-            }
-        }
-
-        if (!state.aiError.isNullOrBlank()) {
-            Surface(color = CalmAmberContainer, shape = RoundedCornerShape(10.dp)) {
-                Text(
-                    text = state.aiError,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = DeepNavy,
-                    modifier = Modifier.padding(12.dp)
-                )
-            }
-        }
-
-        if (!state.paperAiTranscript.isNullOrBlank()) {
-            Surface(color = LearnerBlueContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "ما قرأه الذكاء الاصطناعي من الورقة: ${state.paperAiTranscript}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = DeepNavy,
-                    modifier = Modifier.padding(12.dp)
-                )
-            }
-        }
-
-        state.paperSuggestions.forEach { sug ->
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = WarmSurface),
-                border = BorderStroke(1.dp, LearnerBlue.copy(alpha = 0.4f))
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "اقتراح: «${sug.observedWord}» بدل «${sug.expectedWord}» (${sug.reasonAr})",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = DeepNavy
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onAcceptSuggestion(sug) }) { Text("قبول") }
-                        OutlinedButton(onClick = { onRejectSuggestion(sug) }) { Text("رفض") }
-                    }
-                }
+            TextButton(onClick = { onSpeak(true) }) {
+                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("اسمع الجملة تاني")
             }
         }
     }
 
     Button(
         onClick = onFinishPaper,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .testTag("paper_finish_button")
     ) {
-        Text("حفظ وإنهاء الجلسة")
+        Text("تمّ — احفظ", style = MaterialTheme.typography.titleMedium)
     }
-}
-
-@Composable
-private fun CameraXCaptureView(
-    modifier: Modifier = Modifier,
-    onPhotoCaptured: (File) -> Unit,
-    onCancel: () -> Unit
-) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val imageCapture = remember { ImageCapture.Builder().build() }
-
-    Box(modifier = modifier) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                val previewView = PreviewView(ctx)
-                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                cameraProviderFuture.addListener({
-                    val provider = cameraProviderFuture.get()
-                    val preview = Preview.Builder().build().also {
-                        it.surfaceProvider = previewView.surfaceProvider
-                    }
-                    runCatching {
-                        provider.unbindAll()
-                        provider.bindToLifecycle(
-                            lifecycleOwner,
-                            CameraSelector.DEFAULT_BACK_CAMERA,
-                            preview,
-                            imageCapture
-                        )
-                    }
-                }, ContextCompat.getMainExecutor(ctx))
-                previewView
-            }
-        )
-
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(24.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            OutlinedButton(onClick = onCancel) {
-                Text("إلغاء", color = WarmSurface)
-            }
-            Button(
-                onClick = {
-                    val dir = File(context.filesDir, "paper_photos").apply { mkdirs() }
-                    val outFile = File(dir, "paper_${System.currentTimeMillis()}.jpg")
-                    val opts = ImageCapture.OutputFileOptions.Builder(outFile).build()
-                    imageCapture.takePicture(
-                        opts,
-                        ContextCompat.getMainExecutor(context),
-                        object : ImageCapture.OnImageSavedCallback {
-                            override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                onPhotoCaptured(outFile)
-                            }
-                            override fun onError(exception: ImageCaptureException) {
-                                onCancel()
-                            }
-                        }
-                    )
-                }
-            ) {
-                Text("التقاط الصورة")
-            }
-        }
-    }
-}
-
-private fun copyUriToPaperFile(context: Context, uri: Uri): File? {
-    return runCatching {
-        val dir = File(context.filesDir, "paper_photos").apply { mkdirs() }
-        val file = File(dir, "paper_${System.currentTimeMillis()}.jpg")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            file.outputStream().use { out -> input.copyTo(out) }
-        }
-        file
-    }.getOrNull()
 }

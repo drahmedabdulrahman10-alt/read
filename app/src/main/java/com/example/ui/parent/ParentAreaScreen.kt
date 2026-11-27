@@ -980,31 +980,6 @@ private fun ParentSettingsContent(
                     modifier = Modifier.testTag("keep_diagnostic_recordings_switch")
                 )
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "وضع متقدم",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = DeepNavy
-                    )
-                    Text(
-                        text = "إتاحة كتابة الجملة الكاملة والإملاء الورقي بالتصوير بالإضافة إلى الإملاء المرحلي (تُحذَف صور الورق فورًا بعد التصحيح).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MutedNavy
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Switch(
-                    checked = state.settings.advancedDictationEnabled,
-                    onCheckedChange = onToggleAdvancedDictation,
-                    modifier = Modifier.testTag("advanced_dictation_switch")
-                )
-            }
         }
     }
 

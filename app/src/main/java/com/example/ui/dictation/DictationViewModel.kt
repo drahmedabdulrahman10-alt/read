@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiProvider
-import com.example.data.ai.PaperMistakeSuggestion
 import com.example.data.content.BundledContent
 import com.example.data.local.AppRepository
 import com.example.data.local.prefs.AppSettings
@@ -79,13 +78,9 @@ data class DictationUiState(
     val currentSentenceChecked: LoggedDictationItem? = null,
     val isSessionFinished: Boolean = false,
     // Legacy Paper mode
-    val paperPhotoFile: File? = null,
-    val showCameraCapture: Boolean = false,
+    val paperRevealed: Boolean = false,
     val paperWords: List<PaperWordMark> = emptyList(),
     val paperSelectedPosition: Int? = null,
-    val isLoadingSuggestions: Boolean = false,
-    val paperSuggestions: List<PaperMistakeSuggestion> = emptyList(),
-    val paperAiTranscript: String? = null,
     val aiError: String? = null,
     val coachFeedback: String? = null,
     val speakingWord: String? = null,
@@ -128,7 +123,7 @@ class DictationViewModel(
 
     fun onSessionTick(nowMs: Long = System.currentTimeMillis()) {
         val state = _uiState.value
-        val activeMedia = !state.speakingWord.isNullOrBlank() || state.isLoadingSuggestions
+        val activeMedia = !state.speakingWord.isNullOrBlank()
         val sec = practiceAccumulator.onTick(nowMs, isMediaOrMicActive = activeMedia)
         if (sec > 0) {
             repository.recordPracticeSecondsAsync(sec, PracticeSessionType.DICTATION)
@@ -624,31 +619,13 @@ class DictationViewModel(
         }
     }
 
-    // --- Paper mode (with P0-4 immediate photo deletion after grading) ---
-    fun setShowCameraCapture(show: Boolean) {
-        _uiState.update { it.copy(showCameraCapture = show) }
-    }
+    // --- Paper mode: the child writes on real paper, then checks their own work ---
 
-    private fun deletePaperPhotoNow(file: File?) {
-        if (file != null && file.exists()) {
-            runCatching { file.delete() }
-        }
-    }
-
-    fun onPaperPhotoCaptured(file: File) {
-        val previous = _uiState.value.paperPhotoFile
-        if (previous != null && previous.absolutePath != file.absolutePath) {
-            deletePaperPhotoNow(previous)
-        }
-        _uiState.update {
-            it.copy(
-                paperPhotoFile = file,
-                showCameraCapture = false,
-                paperSuggestions = emptyList(),
-                paperAiTranscript = null,
-                aiError = null
-            )
-        }
+    /** "خلّصت" — show the correct sentences so the child (or parent) can mark mistakes. */
+    fun revealPaperAnswer() {
+        ttsEngine.stop()
+        audioPlayer.stop()
+        _uiState.update { it.copy(paperRevealed = true) }
     }
 
     fun togglePaperWordWrong(position: Int, category: DictationCategory = DictationCategory.OTHER) {
@@ -679,65 +656,11 @@ class DictationViewModel(
         }
     }
 
-    fun requestPaperAiSuggestions() {
-        val state = _uiState.value
-        val photo = state.paperPhotoFile ?: return
-        val fullExpected = state.sentences.joinToString(" ") { it.text }
-
-        _uiState.update { it.copy(isLoadingSuggestions = true, aiError = null) }
-        viewModelScope.launch {
-            aiProvider.suggestPaperMistakes(
-                imageFile = photo,
-                expectedText = fullExpected,
-                modelId = state.settings.modelsConfig.visionModel
-            ).onSuccess { analysis ->
-                _uiState.update {
-                    it.copy(
-                        isLoadingSuggestions = false,
-                        paperAiTranscript = analysis.rawTranscription,
-                        paperSuggestions = analysis.suggestions
-                    )
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isLoadingSuggestions = false,
-                        aiError = err.message ?: "تعذّر تحليل الصورة حاليًا."
-                    )
-                }
-            }
-        }
-    }
-
-    fun acceptPaperSuggestion(suggestion: PaperMistakeSuggestion) {
-        val words = _uiState.value.paperWords
-        val matchIdx = words.indexOfFirst {
-            !it.isMarkedWrong && ArabicTextUtils.stripTashkeelKeepSpaces(it.word) == suggestion.expectedWord
-        }
-        val cat = DictationCategory.entries.firstOrNull { it.labelAr == suggestion.reasonAr }
-            ?: DictationCategory.OTHER
-
-        if (matchIdx >= 0) {
-            togglePaperWordWrong(words[matchIdx].position, cat)
-        }
-        _uiState.update {
-            it.copy(paperSuggestions = it.paperSuggestions.filterNot { s -> s == suggestion })
-        }
-    }
-
-    fun rejectPaperSuggestion(suggestion: PaperMistakeSuggestion) {
-        _uiState.update {
-            it.copy(paperSuggestions = it.paperSuggestions.filterNot { s -> s == suggestion })
-        }
-    }
-
     fun finishPaperSession() {
-        // P0-4 Privacy: delete paper dictation photo immediately right after grading
-        deletePaperPhotoNow(_uiState.value.paperPhotoFile)
         viewModelScope.launch {
             repository.recordDictationModePassed(textId, mode)
             repository.incrementDailyRounds(1)
-            _uiState.update { it.copy(paperPhotoFile = null, isSessionFinished = true) }
+            _uiState.update { it.copy(isSessionFinished = true) }
         }
     }
 
@@ -765,7 +688,6 @@ class DictationViewModel(
 
     override fun onCleared() {
         onSessionPaused()
-        deletePaperPhotoNow(_uiState.value.paperPhotoFile)
         super.onCleared()
         wordSpeaker.stop()
         audioPlayer.stop()

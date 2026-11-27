@@ -2,6 +2,7 @@ package com.example.ui.home
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.LocalFireDepartment
@@ -42,9 +42,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -157,20 +154,16 @@ fun HomeScreen(
                 state.levels.forEach { level ->
                     val unlocked = level in state.unlockedLevels
                     val texts = state.textsByLevel[level].orEmpty()
-                    val selectedTab = state.selectedTabByLevel[level] ?: LevelTab.READING
 
                     item(key = "level_$level") {
                         LevelPathCard(
                             level = level,
                             unlocked = unlocked,
-                            selectedTab = selectedTab,
                             texts = texts,
                             progressMap = state.progressMap,
                             bundledCoverUris = state.bundledCoverUris,
                             illustrationsDir = File(context.filesDir, "illustrations"),
                             imageModel = state.imageModel,
-                            advancedDictationEnabled = state.advancedDictationEnabled,
-                            onSelectTab = { tab -> viewModel.selectTab(level, tab) },
                             onOpenReading = onOpenReading,
                             isDictationModeUnlocked = { textId, mode ->
                                 viewModel.isDictationModeUnlocked(textId, mode, state.progressMap)
@@ -339,14 +332,11 @@ private fun DailyGoalBanner(
 private fun LevelPathCard(
     level: Int,
     unlocked: Boolean,
-    selectedTab: LevelTab,
     texts: List<StoryText>,
     progressMap: Map<String, TextProgressEntity>,
     bundledCoverUris: Map<String, String>,
     illustrationsDir: File,
     imageModel: String,
-    advancedDictationEnabled: Boolean,
-    onSelectTab: (LevelTab) -> Unit,
     onOpenReading: (String, Int) -> Unit,
     isDictationModeUnlocked: (String, DictationMode) -> Boolean,
     onOpenDictation: (String, DictationMode, DictationInputMethod) -> Unit
@@ -425,75 +415,28 @@ private fun LevelPathCard(
             }
 
             if (unlocked) {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = selectedTab == LevelTab.READING,
-                        onClick = { onSelectTab(LevelTab.READING) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                        icon = {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        modifier = Modifier.testTag("level_${level}_tab_reading")
-                    ) {
-                        Text("الجولات (قراءة)")
-                    }
-                    SegmentedButton(
-                        selected = selectedTab == LevelTab.DICTATION,
-                        onClick = { onSelectTab(LevelTab.DICTATION) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Filled.EditNote,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        modifier = Modifier.testTag("level_${level}_tab_dictation")
-                    ) {
-                        Text("الإملاء")
-                    }
-                }
-
-                if (selectedTab == LevelTab.READING) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        texts.forEach { text ->
-                            val progress = progressMap[text.id]
-                            val cachedFile = GeminiRequestBuilder.resolveIllustrationCacheFile(
-                                cacheDir = illustrationsDir,
-                                textId = text.id,
-                                title = text.title,
-                                storyText = text.fullText,
-                                modelId = imageModel,
-                                evictStale = false
-                            )
-                            val hasCachedIllust = cachedFile.exists() && cachedFile.length() > 0L
-                            val coverModel: Any? = bundledCoverUris[text.id]
-                                ?: cachedFile.takeIf { hasCachedIllust }
-                            ReadingTextItem(
-                                story = text,
-                                progress = progress,
-                                coverModel = coverModel,
-                                onOpenRound = { roundIdx -> onOpenReading(text.id, roundIdx) }
-                            )
-                        }
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        texts.forEach { text ->
-                            DictationTextModesCard(
-                                story = text,
-                                progress = progressMap[text.id],
-                                advancedDictationEnabled = advancedDictationEnabled,
-                                isModeUnlocked = { mode -> isDictationModeUnlocked(text.id, mode) },
-                                onStartDictation = { mode, method ->
-                                    onOpenDictation(text.id, mode, method)
-                                }
-                            )
-                        }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    texts.forEach { text ->
+                        val progress = progressMap[text.id]
+                        val cachedFile = GeminiRequestBuilder.resolveIllustrationCacheFile(
+                            cacheDir = illustrationsDir,
+                            textId = text.id,
+                            title = text.title,
+                            storyText = text.fullText,
+                            modelId = imageModel,
+                            evictStale = false
+                        )
+                        val hasCachedIllust = cachedFile.exists() && cachedFile.length() > 0L
+                        val coverModel: Any? = bundledCoverUris[text.id]
+                            ?: cachedFile.takeIf { hasCachedIllust }
+                        ReadingTextItem(
+                            story = text,
+                            progress = progress,
+                            coverModel = coverModel,
+                            onOpenRound = { roundIdx -> onOpenReading(text.id, roundIdx) },
+                            isDictationModeUnlocked = { mode -> isDictationModeUnlocked(text.id, mode) },
+                            onStartDictation = { mode, method -> onOpenDictation(text.id, mode, method) }
+                        )
                     }
                 }
             }
@@ -507,7 +450,9 @@ private fun ReadingTextItem(
     story: StoryText,
     progress: TextProgressEntity?,
     coverModel: Any?,
-    onOpenRound: (Int) -> Unit
+    onOpenRound: (Int) -> Unit,
+    isDictationModeUnlocked: (DictationMode) -> Boolean,
+    onStartDictation: (DictationMode, DictationInputMethod) -> Unit
 ) {
     val rounds = remember(story.id) { PracticeGoalLogic.splitStoryIntoRounds(story) }
     val completedRounds = remember(progress?.completedRoundsCsv) {
@@ -627,151 +572,153 @@ private fun ReadingTextItem(
                     }
                 }
             }
+
+            if (passed && story.dictationSentences.isNotEmpty()) {
+                AdvancedDictationSection(
+                    story = story,
+                    progress = progress,
+                    isModeUnlocked = isDictationModeUnlocked,
+                    onStartDictation = onStartDictation
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun DictationTextModesCard(
+private fun AdvancedDictationSection(
     story: StoryText,
     progress: TextProgressEntity?,
-    advancedDictationEnabled: Boolean,
     isModeUnlocked: (DictationMode) -> Boolean,
     onStartDictation: (DictationMode, DictationInputMethod) -> Unit
 ) {
-    var selectedLegacyMethod by remember { mutableStateOf(DictationInputMethod.SCREEN) }
-    val legacyMethods = remember { listOf(DictationInputMethod.SCREEN, DictationInputMethod.PAPER) }
+    var expanded by remember(story.id) { mutableStateOf(false) }
+    var method by remember(story.id) { mutableStateOf(DictationInputMethod.SCREEN) }
     val passedSet = progress?.passedDictationModesCsv
         ?.split(",")
         ?.filter { it.isNotBlank() }
         ?.toSet()
         .orEmpty()
+    val doneCount = DictationMode.entries.count { it.name in passedSet }
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = WarmOffWhite,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("advanced_dictation_section_${story.id}"),
+        shape = RoundedCornerShape(12.dp),
+        color = LearnerBlueContainer.copy(alpha = 0.5f),
         border = BorderStroke(1.dp, WarmBorder)
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .testTag("advanced_dictation_toggle_${story.id}"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Icon(
+                    imageVector = Icons.Filled.EditNote,
+                    contentDescription = null,
+                    tint = LearnerBlue,
+                    modifier = Modifier.size(26.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = story.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = DeepNavy
-                        )
-                        if (!story.reviewed || story.dictationSentences.any { !it.reviewed }) {
-                            UnreviewedBadge()
-                        }
-                    }
                     Text(
-                        text = "إملاء مرحلي: اختر الحرف ← رتّب المقاطع ← اكتب الكلمة",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "إملاء متقدم ✍️",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = DeepNavy
+                    )
+                    Text(
+                        text = "جمل كاملة خطوة بخطوة · خلّصت $doneCount من ${DictationMode.entries.size}",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MutedNavy
                     )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                Button(
-                    onClick = { onStartDictation(DictationMode.AUDIO, DictationInputMethod.STAGED) },
-                    modifier = Modifier.testTag("start_staged_dictation_${story.id}")
-                ) {
-                    Text("ابدأ")
-                }
+                Text(
+                    text = if (expanded) "إخفاء" else "افتح",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = LearnerBlue
+                )
             }
 
-            // Optional legacy full-sentence / paper-photo modes ONLY when parent enabled "وضع متقدم"
-            if (advancedDictationEnabled) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.testTag("advanced_dictation_section_${story.id}")
-                ) {
-                    Text(
-                        text = "وضع متقدم (جملة كاملة / ورق):",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MutedNavy
-                    )
+            if (expanded) {
+                Text(
+                    text = "هتكتب فين؟",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = DeepNavy
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        DictationInputMethod.SCREEN to "على الكيبورد ⌨️",
+                        DictationInputMethod.PAPER to "على الورق ✏️"
+                    ).forEach { (m, label) ->
+                        FilterChip(
+                            selected = method == m,
+                            onClick = { method = m },
+                            label = { Text(label, style = MaterialTheme.typography.titleSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = LearnerBlueContainer,
+                                selectedLabelColor = LearnerBlue
+                            ),
+                            modifier = Modifier
+                                .height(44.dp)
+                                .testTag("advanced_dictation_method_${m.name}_${story.id}")
+                        )
+                    }
+                }
+
+                DictationMode.entries.forEach { mode ->
+                    val modeUnlocked = isModeUnlocked(mode)
+                    val modeDone = mode.name in passedSet
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        legacyMethods.forEach { method ->
-                            FilterChip(
-                                selected = selectedLegacyMethod == method,
-                                onClick = { selectedLegacyMethod = method },
-                                label = { Text(method.labelAr) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = LearnerBlueContainer,
-                                    selectedLabelColor = LearnerBlue
-                                )
+                        Icon(
+                            imageVector = when {
+                                modeDone -> Icons.Filled.CheckCircle
+                                modeUnlocked -> Icons.Filled.EditNote
+                                else -> Icons.Filled.Lock
+                            },
+                            contentDescription = null,
+                            tint = when {
+                                modeDone -> CalmGreen
+                                modeUnlocked -> LearnerBlue
+                                else -> MutedNavy
+                            },
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${mode.order + 1}. ${mode.labelAr}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (modeUnlocked) DeepNavy else MutedNavy
+                            )
+                            Text(
+                                text = mode.descriptionAr,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MutedNavy
                             )
                         }
-                    }
-
-                    DictationMode.entries.forEach { mode ->
-                        val modeUnlocked = isModeUnlocked(mode)
-                        val modeDone = passedSet.contains(mode.name)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
+                        if (modeUnlocked) {
+                            OutlinedButton(
+                                onClick = { onStartDictation(mode, method) },
+                                modifier = Modifier.testTag("start_dictation_${story.id}_${mode.name}")
                             ) {
-                                Icon(
-                                    imageVector = when {
-                                        modeDone -> Icons.Filled.CheckCircle
-                                        modeUnlocked -> Icons.Filled.EditNote
-                                        else -> Icons.Filled.Lock
-                                    },
-                                    contentDescription = null,
-                                    tint = when {
-                                        modeDone -> CalmGreen
-                                        modeUnlocked -> LearnerBlue
-                                        else -> MutedNavy
-                                    },
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "${mode.order + 1}. ${mode.labelAr}",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = if (modeUnlocked) DeepNavy else MutedNavy
-                                )
+                                Text(if (modeDone) "أعِد" else "ابدأ")
                             }
-                            if (modeUnlocked) {
-                                OutlinedButton(
-                                    onClick = { onStartDictation(mode, selectedLegacyMethod) },
-                                    modifier = Modifier.testTag("start_dictation_${story.id}_${mode.name}")
-                                ) {
-                                    Text(if (modeDone) "أعِد" else "ابدأ")
-                                }
-                            } else {
-                                Surface(
-                                    color = WarmSurfaceVariant,
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text(
-                                        text = "مقفل",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MutedNavy,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
+                        } else {
+                            Text(
+                                text = "خلّص اللي قبله",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MutedNavy
+                            )
                         }
                     }
                 }

@@ -7,7 +7,6 @@
     <string name="tab_dictation">الإملاء</string>
     <string name="unreviewed_badge">لم يُراجَع</string>
     <string name="mic_permission_rationale">نحتاج إذن الميكروفون للاستماع إلى قراءتك وتصحيح الكلمات محليًا.</string>
-    <string name="camera_permission_rationale">نحتاج إذن الكاميرا لتصوير ورقة الإملاء ومقارنتها بالنص الصحيح.</string>
     <string name="grant_permission">منح الإذن</string>
     <string name="cancel">إلغاء</string>
     <string name="confirm">تأكيد</string>
