@@ -85,6 +85,7 @@ fun StagedDictationPanel(
     slowMode: Boolean,
     onSpeakSentence: (DictationTargetWord) -> Unit,
     onSpeakWord: (String) -> Unit,
+    onSpeakTargetWord: ((DictationTargetWord) -> Unit)? = null,
     onToggleSlow: () -> Unit,
     onStage1Pick: (String) -> Unit,
     onStage2PickTile: (Int) -> Unit,
@@ -154,7 +155,9 @@ fun StagedDictationPanel(
                                 color = LearnerBlueContainer,
                                 border = BorderStroke(1.5.dp, LearnerBlue),
                                 modifier = Modifier
-                                    .clickable { onSpeakWord(target.rawWord) }
+                                    .clickable {
+                                        onSpeakTargetWord?.invoke(target) ?: onSpeakWord(target.rawWord)
+                                    }
                                     .testTag("staged_sentence_blank")
                             ) {
                                 Text(

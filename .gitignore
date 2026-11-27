@@ -9,3 +9,4 @@ local.properties
 gate.log
 debug.keystore
 tools/studio_raw/
+.kotlin/

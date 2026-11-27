@@ -53,11 +53,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,13 +91,17 @@ import com.example.domain.model.DictationInputMethod
 import com.example.domain.model.DictationMode
 import com.example.domain.model.DictationResult
 import com.example.domain.reading.ArabicTextUtils
+import com.example.ui.components.CalmNoVoiceSnackbarHost
+import com.example.ui.components.DOWNLOAD_VOICE_ACTION_AR
 import com.example.ui.components.DailySoftCapScreen
 import com.example.ui.components.MovementBreakScreen
+import com.example.ui.components.NO_ARABIC_VOICE_MESSAGE_AR
 import com.example.ui.components.PermissionRationaleCard
 import com.example.ui.components.PracticeSessionLifecycleTracker
 import com.example.ui.components.TtsArabicNoticeCard
 import com.example.ui.components.UnreviewedBadge
 import com.example.ui.components.observePracticeTouchActivity
+import com.example.ui.components.openTtsVoiceDownloadSettings
 import com.example.ui.theme.CalmAmber
 import com.example.ui.theme.CalmAmberContainer
 import com.example.ui.theme.CalmGreen
@@ -167,9 +175,25 @@ fun DictationSessionScreen(
         )
     }
 
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(viewModel) {
+        viewModel.noVoiceEvents.collect {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = NO_ARABIC_VOICE_MESSAGE_AR,
+                actionLabel = DOWNLOAD_VOICE_ACTION_AR,
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                openTtsVoiceDownloadSettings(context)
+            }
+        }
+    }
+
     Scaffold(
         modifier = Modifier.observePracticeTouchActivity { viewModel.onSessionUserActivity() },
         containerColor = WarmOffWhite,
+        snackbarHost = { CalmNoVoiceSnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -279,6 +303,7 @@ fun DictationSessionScreen(
                                 slowMode = state.slowMode,
                                 onSpeakSentence = { viewModel.speakStagedSentence(it) },
                                 onSpeakWord = { viewModel.speakWord(it) },
+                                onSpeakTargetWord = { viewModel.speakStagedTargetWord(it) },
                                 onToggleSlow = { viewModel.toggleSlowMode() },
                                 onStage1Pick = { viewModel.onStagedStage1Pick(it) },
                                 onStage2PickTile = { viewModel.onStagedStage2PickTile(it) },
@@ -297,7 +322,9 @@ fun DictationSessionScreen(
                         ScreenDictationContent(
                             state = state,
                             onSpeak = { isReplay -> viewModel.speakCurrentSentence(isReplay) },
-                            onTapWord = { word -> viewModel.speakWord(word) },
+                            onTapWordInSentence = { sIdx, wPos, word ->
+                                viewModel.speakWordInSentence(word, sIdx, wPos)
+                            },
                             onToggleSlow = { viewModel.toggleSlowMode() },
                             onObservedReady = { viewModel.markObservedReady() },
                             onTypedChange = { viewModel.updateTypedText(it) },
@@ -347,7 +374,7 @@ fun DictationSessionScreen(
 private fun ScreenDictationContent(
     state: DictationUiState,
     onSpeak: (Boolean) -> Unit,
-    onTapWord: (String) -> Unit,
+    onTapWordInSentence: (Int, Int, String) -> Unit,
     onToggleSlow: () -> Unit,
     onObservedReady: () -> Unit,
     onTypedChange: (String) -> Unit,
@@ -359,7 +386,7 @@ private fun ScreenDictationContent(
     if (state.isSessionFinished) {
         DictationFinalSummary(
             state = state,
-            onTapWord = onTapWord,
+            onTapWordInSentence = onTapWordInSentence,
             onOverrideWord = onOverrideWord,
             onDone = onBack
         )
@@ -501,7 +528,7 @@ private fun ScreenDictationContent(
         DictationSentenceResultsCard(
             item = currentChecked,
             speakingWord = state.speakingWord,
-            onTapWord = onTapWord,
+            onTapWord = { wPos, word -> onTapWordInSentence(currentChecked.sentenceIndex, wPos, word) },
             onOverrideWord = { pos -> onOverrideWord(currentChecked.sentenceIndex, pos) }
         )
         Button(
@@ -522,7 +549,7 @@ private fun ScreenDictationContent(
 private fun DictationSentenceResultsCard(
     item: LoggedDictationItem,
     speakingWord: String?,
-    onTapWord: (String) -> Unit,
+    onTapWord: (Int, String) -> Unit,
     onOverrideWord: (Int) -> Unit
 ) {
     val rawDiacritizedWords = remember(item.expectedSentence) {
@@ -560,7 +587,7 @@ private fun DictationSentenceResultsCard(
                             else -> CorrectionRedContainer
                         },
                         border = if (isSpeaking) BorderStroke(2.dp, LearnerBlue) else null,
-                        modifier = Modifier.clickable { onTapWord(wordToSpeak) }
+                        modifier = Modifier.clickable { onTapWord(res.position, wordToSpeak) }
                     ) {
                         Text(
                             text = wordToSpeak,
@@ -608,7 +635,7 @@ private fun DictationSentenceResultsCard(
                 DictationWordComparisonCard(
                     result = res,
                     isSpeakingExpected = isSpeaking,
-                    onHearExpected = { onTapWord(wordToSpeak) },
+                    onHearExpected = { onTapWord(res.position, wordToSpeak) },
                     onOverride = { onOverrideWord(res.position) }
                 )
             }
@@ -752,7 +779,7 @@ private fun HighlightedWordText(
 @Composable
 private fun DictationFinalSummary(
     state: DictationUiState,
-    onTapWord: (String) -> Unit,
+    onTapWordInSentence: (Int, Int, String) -> Unit,
     onOverrideWord: (Int, Int) -> Unit,
     onDone: () -> Unit
 ) {
@@ -800,7 +827,7 @@ private fun DictationFinalSummary(
         DictationSentenceResultsCard(
             item = item,
             speakingWord = state.speakingWord,
-            onTapWord = onTapWord,
+            onTapWord = { wPos, word -> onTapWordInSentence(item.sentenceIndex, wPos, word) },
             onOverrideWord = { pos -> onOverrideWord(item.sentenceIndex, pos) }
         )
     }

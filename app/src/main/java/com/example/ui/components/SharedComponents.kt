@@ -25,6 +25,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -293,6 +296,37 @@ fun SimpleBarChart(
                 }
             }
         }
+    }
+}
+
+const val NO_ARABIC_VOICE_MESSAGE_AR = "لا يوجد صوت عربي على هذا الجهاز"
+const val DOWNLOAD_VOICE_ACTION_AR = "تنزيل الصوت"
+
+fun openTtsVoiceDownloadSettings(context: android.content.Context) {
+    val ttsSettings = Intent("com.android.settings.TTS_SETTINGS")
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val generalSettings = Intent(Settings.ACTION_SETTINGS)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(ttsSettings) }
+        .recoverCatching { context.startActivity(generalSettings) }
+}
+
+@Composable
+fun CalmNoVoiceSnackbarHost(
+    hostState: SnackbarHostState,
+    modifier: Modifier = Modifier
+) {
+    SnackbarHost(
+        hostState = hostState,
+        modifier = modifier.testTag("no_voice_snackbar_host")
+    ) { data ->
+        Snackbar(
+            snackbarData = data,
+            containerColor = DeepNavy,
+            contentColor = com.example.ui.theme.WarmOffWhite,
+            actionColor = CalmAmberContainer,
+            shape = RoundedCornerShape(12.dp)
+        )
     }
 }
 

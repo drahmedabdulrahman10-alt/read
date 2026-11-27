@@ -19,6 +19,17 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.UUID
 
+interface WordTtsDriver {
+    suspend fun awaitReady(timeoutMs: Long = 3_000L): Boolean
+    fun speakWord(
+        word: String,
+        speechRate: Float = 0.9f,
+        onError: () -> Unit = {},
+        onDone: () -> Unit = {}
+    ): Boolean
+    fun stop()
+}
+
 data class TtsDiagnostics(
     val enginePackage: String = "initializing",
     val arabicAvailability: String = "initializing",
@@ -27,7 +38,7 @@ data class TtsDiagnostics(
     val arabicMissingOrUnsupported: Boolean = false
 )
 
-class TtsEngine(private val context: Context) {
+class TtsEngine(private val context: Context) : WordTtsDriver {
     private val appContext = context.applicationContext
     private var tts: TextToSpeech? = null
     @Volatile private var isReady = false
@@ -50,6 +61,7 @@ class TtsEngine(private val context: Context) {
     private var activeWordRanges: List<IntRange> = emptyList()
     private var onWordIndexCallback: ((Int) -> Unit)? = null
     private var onSentenceDoneCallback: (() -> Unit)? = null
+    private var onUtteranceErrorCallback: (() -> Unit)? = null
     private var onRangeSupported = false
 
     init {
@@ -62,7 +74,7 @@ class TtsEngine(private val context: Context) {
         }
     }
 
-    suspend fun awaitReady(timeoutMs: Long = 3_000L): Boolean {
+    override suspend fun awaitReady(timeoutMs: Long): Boolean {
         if (isReady && tts != null) return true
         if (!initializing) {
             initializeEngine()
@@ -224,36 +236,18 @@ class TtsEngine(private val context: Context) {
         }
 
         val allVoices = runCatching { engine.voices?.toList().orEmpty() }.getOrDefault(emptyList())
-        val arabicVoices = allVoices.filter { v ->
-            v.locale?.language?.equals("ar", ignoreCase = true) == true
-        }
-        val installedArabicVoices = arabicVoices.filter { v ->
-            v.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) != true
-        }
-        val chosenVoice = pickBestArabicVoice(installedArabicVoices)
+        val decision = decideArabicConfig(availabilityByTag, allVoices)
 
-        val firstSupportedLocale = availabilityByTag
-            .firstOrNull { (_, _, code) -> isPositiveAvailability(code) }
-            ?.second
-
-        val allVoicesUninstalled = arabicVoices.isNotEmpty() && installedArabicVoices.isEmpty()
-        val langMissingOrUnsupported = firstSupportedLocale == null && chosenVoice == null
-
-        if (langMissingOrUnsupported || allVoicesUninstalled) {
-            val effectiveSummary = if (allVoicesUninstalled && firstSupportedLocale != null) {
-                "$availabilitySummary [voices=${arabicVoices.size}, installed=0 -> LANG_MISSING_DATA]"
-            } else {
-                availabilitySummary
-            }
+        if (!decision.usable) {
             Log.i(
                 LOG_TAG,
-                "TextToSpeech Arabic availability: engine=$enginePackage $effectiveSummary chosenVoice=none usable=false"
+                "TextToSpeech Arabic availability: engine=$enginePackage ${decision.availabilitySummary} chosenVoice=none usable=false"
             )
             return ArabicConfigOutcome(
                 usable = false,
                 diagnostics = TtsDiagnostics(
                     enginePackage = enginePackage,
-                    arabicAvailability = effectiveSummary,
+                    arabicAvailability = decision.availabilitySummary,
                     chosenVoiceName = null,
                     isReady = false,
                     arabicMissingOrUnsupported = true
@@ -261,8 +255,9 @@ class TtsEngine(private val context: Context) {
             )
         }
 
-        val targetLocale = chosenVoice?.locale ?: firstSupportedLocale ?: localeArSa
+        val targetLocale = decision.targetLocale ?: localeArSa
         runCatching { engine.setLanguage(targetLocale) }
+        val chosenVoice = decision.chosenVoice
         var appliedVoiceName: String? = null
         if (chosenVoice != null) {
             val setVoiceRes = runCatching { engine.setVoice(chosenVoice) }
@@ -278,14 +273,14 @@ class TtsEngine(private val context: Context) {
 
         Log.i(
             LOG_TAG,
-            "TextToSpeech Arabic availability: engine=$enginePackage $availabilitySummary chosenVoice=${appliedVoiceName ?: "default"} totalArVoices=${arabicVoices.size} installedArVoices=${installedArabicVoices.size} usable=true"
+            "TextToSpeech Arabic availability: engine=$enginePackage ${decision.availabilitySummary} chosenVoice=${appliedVoiceName ?: "default"} totalArVoices=${decision.totalArabicVoices} installedArVoices=${decision.installedArabicVoices} usable=true"
         )
 
         return ArabicConfigOutcome(
             usable = true,
             diagnostics = TtsDiagnostics(
                 enginePackage = enginePackage,
-                arabicAvailability = availabilitySummary,
+                arabicAvailability = decision.availabilitySummary,
                 chosenVoiceName = appliedVoiceName,
                 isReady = true,
                 arabicMissingOrUnsupported = false
@@ -317,33 +312,39 @@ class TtsEngine(private val context: Context) {
             }
 
             override fun onDone(utteranceId: String?) {
-                finishUtterance(utteranceId)
+                finishUtterance(utteranceId, isError = false)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                finishUtterance(utteranceId)
+                finishUtterance(utteranceId, isError = true)
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
-                finishUtterance(utteranceId)
+                finishUtterance(utteranceId, isError = true)
             }
 
             override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                finishUtterance(utteranceId)
+                finishUtterance(utteranceId, isError = false)
             }
         })
     }
 
-    private fun finishUtterance(utteranceId: String?) {
+    private fun finishUtterance(utteranceId: String?, isError: Boolean) {
         if (utteranceId != null && utteranceId != currentUtteranceId) return
         mainScope.launch {
             if (utteranceId != null && utteranceId != currentUtteranceId) return@launch
             _isSpeaking.value = false
             onWordIndexCallback?.invoke(-1)
-            val done = onSentenceDoneCallback
+            val errCb = onUtteranceErrorCallback
+            val doneCb = onSentenceDoneCallback
+            onUtteranceErrorCallback = null
             onSentenceDoneCallback = null
-            done?.invoke()
+            if (isError && errCb != null) {
+                errCb.invoke()
+            } else {
+                doneCb?.invoke()
+            }
         }
     }
 
@@ -366,6 +367,7 @@ class TtsEngine(private val context: Context) {
         currentUtteranceId = utteranceId
         activeWordRanges = computeWordRanges(sentence)
         onWordIndexCallback = onWordIndex
+        onUtteranceErrorCallback = null
         onSentenceDoneCallback = onDone
 
         tts?.setSpeechRate(speechRate)
@@ -385,21 +387,24 @@ class TtsEngine(private val context: Context) {
         }
     }
 
-    fun speakWord(
+    override fun speakWord(
         word: String,
-        speechRate: Float = 0.9f,
-        onDone: () -> Unit = {}
+        speechRate: Float,
+        onError: () -> Unit,
+        onDone: () -> Unit
     ): Boolean {
         Log.d(
             LOG_TAG,
             "TextToSpeech speakWord: word='$word' rate=$speechRate isReady=$isReady engine=${_diagnostics.value.enginePackage} voice=${_diagnostics.value.chosenVoiceName ?: "none"}"
         )
         if (word.isBlank()) {
+            onError()
             onDone()
             return false
         }
         if (!isReady) {
             retryInitIfNeeded()
+            onError()
             onDone()
             return false
         }
@@ -407,6 +412,7 @@ class TtsEngine(private val context: Context) {
         currentUtteranceId = utteranceId
         activeWordRanges = emptyList()
         onWordIndexCallback = null
+        onUtteranceErrorCallback = onError
         onSentenceDoneCallback = onDone
         tts?.setSpeechRate(speechRate)
         val res = tts?.speak(word, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
@@ -414,16 +420,19 @@ class TtsEngine(private val context: Context) {
         if (res == TextToSpeech.ERROR) {
             Log.w(LOG_TAG, "TextToSpeech speakWord returned ERROR for '$word'")
             currentUtteranceId = null
+            onUtteranceErrorCallback = null
             onSentenceDoneCallback = null
+            onError()
             onDone()
             return false
         }
         return true
     }
 
-    fun stop() {
+    override fun stop() {
         currentUtteranceId = null
         onWordIndexCallback = null
+        onUtteranceErrorCallback = null
         val pendingDone = onSentenceDoneCallback
         onSentenceDoneCallback = null
         tts?.stop()
@@ -454,6 +463,71 @@ class TtsEngine(private val context: Context) {
         const val LOG_TAG = "QiraaTextToSpeech"
         const val GOOGLE_TTS_PACKAGE = "com.google.android.tts"
         const val TTS_SETTINGS_ACTION = "com.android.settings.TTS_SETTINGS"
+
+        internal data class ArabicConfigDecision(
+            val usable: Boolean,
+            val targetLocale: Locale?,
+            val chosenVoice: Voice?,
+            val availabilitySummary: String,
+            val arabicMissingOrUnsupported: Boolean,
+            val totalArabicVoices: Int = 0,
+            val installedArabicVoices: Int = 0
+        )
+
+        /**
+         * Pure decision for whether an Android TTS engine can speak Arabic.
+         * When [firstSupportedLocale] != null, the engine stays usable (`setLanguage(firstSupportedLocale)`)
+         * even if every Arabic [Voice] carries [TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED].
+         * Arabic is treated as unavailable ONLY when no locale is supported AND no installed voice exists.
+         */
+        internal fun decideArabicConfig(
+            availabilityByTag: List<Triple<String, Locale, Int>>,
+            allVoices: List<Voice>
+        ): ArabicConfigDecision {
+            val baseSummary = availabilityByTag.joinToString(", ") { (tag, _, code) ->
+                "$tag=${availabilityCodeLabel(code)}"
+            }
+            val arabicVoices = allVoices.filter { v ->
+                v.locale?.language?.equals("ar", ignoreCase = true) == true
+            }
+            val installedArabicVoices = arabicVoices.filter { v ->
+                v.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) != true
+            }
+            val chosenVoice = pickBestArabicVoice(installedArabicVoices)
+            val firstSupportedLocale = availabilityByTag
+                .firstOrNull { (_, _, code) -> isPositiveAvailability(code) }
+                ?.second
+
+            val allVoicesUninstalled = arabicVoices.isNotEmpty() && installedArabicVoices.isEmpty()
+            val summary = if (allVoicesUninstalled && firstSupportedLocale != null) {
+                "$baseSummary [voices=${arabicVoices.size}, installed=0 -> localeFallback]"
+            } else {
+                baseSummary
+            }
+
+            if (firstSupportedLocale == null && chosenVoice == null) {
+                return ArabicConfigDecision(
+                    usable = false,
+                    targetLocale = null,
+                    chosenVoice = null,
+                    availabilitySummary = summary,
+                    arabicMissingOrUnsupported = true,
+                    totalArabicVoices = arabicVoices.size,
+                    installedArabicVoices = installedArabicVoices.size
+                )
+            }
+
+            val targetLocale = chosenVoice?.locale ?: firstSupportedLocale ?: Locale("ar", "SA")
+            return ArabicConfigDecision(
+                usable = true,
+                targetLocale = targetLocale,
+                chosenVoice = chosenVoice,
+                availabilitySummary = summary,
+                arabicMissingOrUnsupported = false,
+                totalArabicVoices = arabicVoices.size,
+                installedArabicVoices = installedArabicVoices.size
+            )
+        }
 
         internal fun isPositiveAvailability(code: Int): Boolean {
             return code >= TextToSpeech.LANG_AVAILABLE &&

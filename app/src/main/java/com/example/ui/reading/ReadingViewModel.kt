@@ -22,6 +22,7 @@ import com.example.data.speech.ReadingCaptureResult
 import com.example.data.speech.ReadingCoordinator
 import com.example.data.speech.TtsEngine
 import com.example.data.speech.WavRecorder
+import com.example.data.speech.WordAudioContext
 import com.example.data.speech.WordSpeaker
 import com.example.domain.dictation.DictationStage
 import com.example.domain.dictation.DictationTargetWord
@@ -53,8 +54,10 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -188,6 +191,7 @@ class ReadingViewModel(
 
     private val _uiState = MutableStateFlow(ReadingUiState())
     val uiState: StateFlow<ReadingUiState> = _uiState.asStateFlow()
+    val noVoiceEvents: SharedFlow<Unit> = wordSpeaker.noVoiceEvents
 
     private val practiceAccumulator = PracticeSessionAccumulator()
     private var modelPlaybackJob: Job? = null
@@ -675,6 +679,7 @@ class ReadingViewModel(
         val aiReady = !state.isHumanListenerMode && settings.aiEnabled && settings.hasApiKey
 
         modelPlaybackJob = viewModelScope.launch {
+            var currentLocalIdx = 0
             try {
                 runSentenceNarrationSequence(
                     sentenceTexts = sentences.map { it.text },
@@ -692,6 +697,7 @@ class ReadingViewModel(
                         )
                     },
                     onSentenceStarting = { localIdx ->
+                        currentLocalIdx = localIdx
                         _uiState.update {
                             it.copy(
                                 listenSentenceIdx = localIdx,
@@ -701,16 +707,41 @@ class ReadingViewModel(
                         }
                     },
                     playBundledAsset = { assetPath ->
+                        val globalSentenceIdx = startOffset + currentLocalIdx
+                        val wordTimings = bundledContent.sentenceWordTimings(story.id, globalSentenceIdx)
                         val speed = if (_uiState.value.slowMode) GEMINI_SLOW_SPEED else 1.0f
-                        awaitAudioPlayback { onCompletion, onError ->
-                            audioPlayer.playAsset(
-                                context = appContext,
-                                assetPath = assetPath,
-                                speed = speed,
-                                onCompletion = onCompletion,
-                                onError = onError
-                            )
-                        }.isSuccess
+                        coroutineScope {
+                            val karaokeJob = if (!wordTimings.isNullOrEmpty()) {
+                                launch {
+                                    while (true) {
+                                        val posMs = audioPlayer.currentPositionMs()
+                                        if (posMs != null) {
+                                            val wIdx = findActiveWordIndexForPosition(wordTimings, posMs)
+                                            if (_uiState.value.listenWordIdx != wIdx) {
+                                                _uiState.update { it.copy(listenWordIdx = wIdx) }
+                                            }
+                                        }
+                                        delay(KARAOKE_POLL_MS)
+                                    }
+                                }
+                            } else {
+                                null
+                            }
+                            try {
+                                awaitAudioPlayback { onCompletion, onError ->
+                                    audioPlayer.playAsset(
+                                        context = appContext,
+                                        assetPath = assetPath,
+                                        speed = speed,
+                                        onCompletion = onCompletion,
+                                        onError = onError
+                                    )
+                                }.isSuccess
+                            } finally {
+                                karaokeJob?.cancel()
+                                _uiState.update { it.copy(listenWordIdx = -1) }
+                            }
+                        }
                     },
                     playWavFile = { wavFile ->
                         val speed = if (_uiState.value.slowMode) GEMINI_SLOW_SPEED else 1.0f
@@ -786,15 +817,67 @@ class ReadingViewModel(
         ttsEngine.stop()
     }
 
-    fun speakWord(word: String) {
+    private fun storySentenceIndexForId(sentenceId: String): Int? {
+        val story = _uiState.value.story ?: return null
+        return story.sentences.indexOfFirst { it.id == sentenceId }.takeIf { it >= 0 }
+    }
+
+    fun speakWord(word: String, wordContext: WordAudioContext? = null) {
         if (_uiState.value.isListening || _uiState.value.isRetryingWrongWords) return
         onSessionUserActivity()
         wordSpeaker.speak(
             rawWord = word,
             scope = viewModelScope,
-            allowAi = !_uiState.value.isHumanListenerMode,
+            allowAi = true,
+            wordContext = wordContext,
             onBeforePlay = { stopModelPlaybackOnly() }
         )
+    }
+
+    fun speakWordInRoundSentence(word: String, localSentenceIdx: Int, wordIdx: Int) {
+        val state = _uiState.value
+        val storyId = state.story?.id
+        val startOffset = state.activeRound?.sentenceStartIndex ?: 0
+        val ctx = if (!storyId.isNullOrBlank() && localSentenceIdx >= 0 && wordIdx >= 0) {
+            WordAudioContext(
+                storyId = storyId,
+                sentenceIndex = startOffset + localSentenceIdx,
+                wordIndex = wordIdx
+            )
+        } else {
+            null
+        }
+        speakWord(word, ctx)
+    }
+
+    fun speakWordInSentenceById(word: String, sentenceId: String, wordIdx: Int) {
+        val storyId = _uiState.value.story?.id
+        val sentenceIdx = storySentenceIndexForId(sentenceId)
+        val ctx = if (!storyId.isNullOrBlank() && sentenceIdx != null && wordIdx >= 0) {
+            WordAudioContext(
+                storyId = storyId,
+                sentenceIndex = sentenceIdx,
+                wordIndex = wordIdx
+            )
+        } else {
+            null
+        }
+        speakWord(word, ctx)
+    }
+
+    fun speakDictationTargetWord(target: DictationTargetWord) {
+        val storyId = _uiState.value.story?.id ?: textId
+        val ctx = if (storyId.isNotBlank() && target.sentenceIndex >= 0 && target.wordIndex >= 0) {
+            WordAudioContext(
+                storyId = storyId,
+                sentenceIndex = target.sentenceIndex,
+                wordIndex = target.wordIndex,
+                isDictation = hasExplicitDictationSentences
+            )
+        } else {
+            null
+        }
+        speakWord(target.rawWord, ctx)
     }
 
     // --- Human Listener Mode ("مستمع بجانبي") ---
@@ -1846,7 +1929,25 @@ class ReadingViewModel(
 
     companion object {
         const val GEMINI_SLOW_SPEED = 0.75f
+        const val KARAOKE_POLL_MS = 50L
         const val EMPTY_SPEECH_RETRY_MESSAGE = "لم أسمعك جيدًا، أعِد المحاولة"
+
+        internal fun findActiveWordIndexForPosition(
+            timings: List<Pair<Long, Long>>,
+            positionMs: Long
+        ): Int {
+            if (timings.isEmpty() || positionMs < timings.first().first) return -1
+            if (positionMs > timings.last().second + 150L) return -1
+            var active = -1
+            for (i in timings.indices) {
+                if (positionMs >= timings[i].first) {
+                    active = i
+                } else {
+                    break
+                }
+            }
+            return active
+        }
 
         internal suspend fun runSentenceNarrationSequence(
             sentenceTexts: List<String>,

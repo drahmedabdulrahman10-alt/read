@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,12 +51,16 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,14 +84,18 @@ import com.example.domain.model.WordStatus
 import com.example.domain.reading.ArabicTextUtils
 import com.example.domain.reading.HUMAN_EVALUATION_LABEL_AR
 import com.example.domain.reading.tokenizeSentenceForHumanGrading
+import com.example.ui.components.CalmNoVoiceSnackbarHost
+import com.example.ui.components.DOWNLOAD_VOICE_ACTION_AR
 import com.example.ui.components.DailySoftCapScreen
 import com.example.ui.components.MovementBreakScreen
+import com.example.ui.components.NO_ARABIC_VOICE_MESSAGE_AR
 import com.example.ui.components.PermissionRationaleCard
 import com.example.ui.components.PracticeSessionLifecycleTracker
 import com.example.ui.components.StoryIllustrationCard
 import com.example.ui.components.TtsArabicNoticeCard
 import com.example.ui.components.UnreviewedBadge
 import com.example.ui.components.observePracticeTouchActivity
+import com.example.ui.components.openTtsVoiceDownloadSettings
 import com.example.ui.dictation.StagedDictationPanel
 import com.example.ui.theme.CalmAmber
 import com.example.ui.theme.CalmAmberContainer
@@ -157,9 +166,25 @@ fun ReadingSessionScreen(
         )
     }
 
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(viewModel) {
+        viewModel.noVoiceEvents.collect {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = NO_ARABIC_VOICE_MESSAGE_AR,
+                actionLabel = DOWNLOAD_VOICE_ACTION_AR,
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                openTtsVoiceDownloadSettings(context)
+            }
+        }
+    }
+
     Scaffold(
         modifier = Modifier.observePracticeTouchActivity { viewModel.onSessionUserActivity() },
         containerColor = WarmOffWhite,
+        snackbarHost = { CalmNoVoiceSnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -246,7 +271,9 @@ fun ReadingSessionScreen(
                     when (state.currentStep) {
                         ReadingStep.LISTEN -> ListenStepContent(
                             state = state,
-                            onTapWord = { viewModel.speakWord(it) },
+                            onTapWord = { localSIdx, wIdx, word ->
+                                viewModel.speakWordInRoundSentence(word, localSIdx, wIdx)
+                            },
                             onPlay = { viewModel.playModelStory() },
                             onStop = { viewModel.stopPlayback() },
                             onToggleSlow = { viewModel.toggleSlowMode() },
@@ -259,7 +286,12 @@ fun ReadingSessionScreen(
                             onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                             onSelectListenerMode = { viewModel.selectListenerMode(it) },
                             onOpenListenerModeChooser = { viewModel.openListenerModeChooser() },
-                            onTapWord = { viewModel.speakWord(it) },
+                            onTapCurrentSentenceWord = { wIdx, word ->
+                                viewModel.speakWordInRoundSentence(word, state.readSentenceIdx, wIdx)
+                            },
+                            onTapWordInSentenceById = { sId, wIdx, word ->
+                                viewModel.speakWordInSentenceById(word, sId, wIdx)
+                            },
                             onToggleHumanWordFlag = { viewModel.toggleHumanWordFlag(it) },
                             onToggleHumanTapToHear = { viewModel.toggleHumanTapToHearWord() },
                             onPlayCurrentSentenceOffline = { viewModel.playCurrentReadSentenceOffline() },
@@ -277,7 +309,9 @@ fun ReadingSessionScreen(
                             state = state,
                             hasMicPermission = hasMicPermission,
                             onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                            onHearWord = { viewModel.speakWord(it) },
+                            onHearWordInSentence = { sId, wIdx, word ->
+                                viewModel.speakWordInSentenceById(word, sId, wIdx)
+                            },
                             onOverrideWord = { sId, pos -> viewModel.overrideWordAsCorrect(sId, pos) },
                             onMarkHumanRetryWordCorrect = { sId, pos ->
                                 viewModel.markHumanRetryWordCorrect(sId, pos)
@@ -291,6 +325,7 @@ fun ReadingSessionScreen(
                             state = state,
                             onSpeakSentence = { viewModel.speakDictationSentence(it) },
                             onSpeakWord = { viewModel.speakWord(it) },
+                            onSpeakTargetWord = { viewModel.speakDictationTargetWord(it) },
                             onToggleSlow = { viewModel.toggleSlowMode() },
                             onStage1Pick = { viewModel.onDictationStage1Pick(it) },
                             onStage2PickTile = { viewModel.onDictationStage2PickTile(it) },
@@ -310,7 +345,9 @@ fun ReadingSessionScreen(
                             onRetryCoach = { viewModel.retryCoachFeedback() },
                             onHumanPassLesson = { viewModel.confirmHumanLessonPass() },
                             onHumanDeferLesson = { viewModel.deferHumanLessonForLater() },
-                            onHearWord = { viewModel.speakWord(it) },
+                            onHearWordInSentence = { sId, wIdx, word ->
+                                viewModel.speakWordInSentenceById(word, sId, wIdx)
+                            },
                             onNextRound = { viewModel.startNextRoundInStory() },
                             onDone = onBack
                         )
@@ -533,7 +570,7 @@ private fun MicCaptureControls(
 private fun SentenceAiFeedbackCard(
     record: SentenceAttemptRecord,
     onOverrideWord: (String, Int) -> Unit,
-    onHearWord: (String) -> Unit,
+    onHearWord: (String, Int, String) -> Unit,
     onRetryFeedback: (String) -> Unit
 ) {
     val feedback = record.aiFeedback
@@ -602,7 +639,9 @@ private fun SentenceAiFeedbackCard(
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = DeepNavy,
-                                modifier = Modifier.clickable { onHearWord(w.expectedWord) }
+                                modifier = Modifier.clickable {
+                                    onHearWord(record.sentenceId, w.position, w.expectedWord)
+                                }
                             )
                             Button(
                                 onClick = { onOverrideWord(record.sentenceId, w.position) },
@@ -638,7 +677,7 @@ private fun SentenceAiFeedbackCard(
 @Composable
 private fun ListenStepContent(
     state: ReadingUiState,
-    onTapWord: (String) -> Unit,
+    onTapWord: (Int, Int, String) -> Unit,
     onPlay: () -> Unit,
     onStop: () -> Unit,
     onToggleSlow: () -> Unit,
@@ -670,7 +709,7 @@ private fun ListenStepContent(
             )
             state.roundSentences.forEachIndexed { sIdx, sentence ->
                 val activeSentence = state.isPlayingModel && state.listenSentenceIdx == sIdx
-                val words = remember(sentence.text) { sentence.text.split(Regex("\\s+")).filter { it.isNotBlank() } }
+                val words = remember(sentence.text) { ArabicTextUtils.tokenizeSentenceChips(sentence.text) }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -690,7 +729,7 @@ private fun ListenStepContent(
                             shape = RoundedCornerShape(8.dp),
                             color = if (activeWord) LearnerBlueContainer else WarmSurface,
                             border = if (activeWord) BorderStroke(1.5.dp, LearnerBlue) else null,
-                            modifier = Modifier.clickable { onTapWord(word) }
+                            modifier = Modifier.clickable { onTapWord(sIdx, wIdx, word) }
                         ) {
                             Text(
                                 text = word,
@@ -919,7 +958,8 @@ private fun ReadStepContent(
     onRequestMic: () -> Unit,
     onSelectListenerMode: (ReadingListenerMode) -> Unit,
     onOpenListenerModeChooser: () -> Unit,
-    onTapWord: (String) -> Unit,
+    onTapCurrentSentenceWord: (Int, String) -> Unit,
+    onTapWordInSentenceById: (String, Int, String) -> Unit,
     onToggleHumanWordFlag: (Int) -> Unit,
     onToggleHumanTapToHear: () -> Unit,
     onPlayCurrentSentenceOffline: () -> Unit,
@@ -953,7 +993,7 @@ private fun ReadStepContent(
             onSelectSentence = onSelectSentence,
             onPlaySentenceOffline = onPlayCurrentSentenceOffline,
             onToggleTapToHear = onToggleHumanTapToHear,
-            onTapWordToHear = onTapWord,
+            onTapWordToHear = onTapCurrentSentenceWord,
             onToggleWordFlag = onToggleHumanWordFlag,
             onConfirmSentence = onConfirmHumanSentence,
             onRetrySentence = onRetryHumanSentence
@@ -1007,13 +1047,13 @@ private fun ReadStepContent(
                 color = MutedNavy
             )
             val words = remember(currentSentence.text) {
-                currentSentence.text.split(Regex("\\s+")).filter { it.isNotBlank() }
+                ArabicTextUtils.tokenizeSentenceChips(currentSentence.text)
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                words.forEach { w ->
+                words.forEachIndexed { wIdx, w ->
                     val highlighted = isWordCurrentlySpeaking(w, state.speakingWord)
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -1022,7 +1062,7 @@ private fun ReadStepContent(
                             if (highlighted) 2.dp else 1.dp,
                             if (highlighted) LearnerBlue else WarmBorder
                         ),
-                        modifier = Modifier.clickable { onTapWord(w) }
+                        modifier = Modifier.clickable { onTapCurrentSentenceWord(wIdx, w) }
                     ) {
                         Text(
                             text = w,
@@ -1108,7 +1148,9 @@ private fun ReadStepContent(
                     words = currentAttempt.words,
                     speakingWord = state.speakingWord,
                     textSizeSp = textSizeSp,
-                    onHearWord = onTapWord
+                    onHearWord = { pos, word ->
+                        onTapWordInSentenceById(currentAttempt.sentenceId, pos, word)
+                    }
                 )
                 // Calm legend (no red!)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1145,7 +1187,7 @@ private fun ReadStepContent(
         SentenceAiFeedbackCard(
             record = currentAttempt,
             onOverrideWord = onOverrideWord,
-            onHearWord = onTapWord,
+            onHearWord = onTapWordInSentenceById,
             onRetryFeedback = onRetryAiFeedback
         )
 
@@ -1187,7 +1229,7 @@ private fun HumanListenerReadStepContent(
     onSelectSentence: (Int) -> Unit,
     onPlaySentenceOffline: () -> Unit,
     onToggleTapToHear: () -> Unit,
-    onTapWordToHear: (String) -> Unit,
+    onTapWordToHear: (Int, String) -> Unit,
     onToggleWordFlag: (Int) -> Unit,
     onConfirmSentence: () -> Unit,
     onRetrySentence: () -> Unit
@@ -1263,7 +1305,7 @@ private fun HumanListenerReadStepContent(
                 text = if (state.humanTapToHearWord) {
                     "اضغط على أي كلمة لسماع نطقها، ثم أوقف «سماع كلمة» لتحديد الكلمات التي تحتاج تدريبًا:"
                 } else {
-                    "يقرأ المتعلّم بصوت مسموع. يضغط المستمع على أي كلمة تعثّر فيها لتحديدها (بحد أقصى كلمتان):"
+                    "يقرأ المتعلّم بصوت مسموع. اضغط على الكلمة لتحديدها للتدريب (بحد أقصى كلمتان)، أو على أيقونة السماعة تحتها لسماع نطقها:"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MutedNavy
@@ -1291,33 +1333,64 @@ private fun HumanListenerReadStepContent(
                         isFlagged -> CalmAmber
                         else -> DeepNavy
                     }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = bg,
-                        border = BorderStroke(
-                            if (isSpeaking || isFlagged) 2.dp else 1.dp,
-                            borderColor
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                if (state.humanTapToHearWord) {
-                                    onTapWordToHear(w)
-                                } else {
-                                    onToggleWordFlag(idx)
-                                }
-                            }
-                            .testTag("human_word_$idx")
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = w,
-                            fontFamily = StoryArabicFontFamily,
-                            fontSize = textSizeSp.sp,
-                            lineHeight = (textSizeSp * 1.85f).sp,
-                            color = textColor,
-                            fontWeight = if (isSpeaking || isFlagged) FontWeight.Bold else FontWeight.Normal,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = bg,
+                            border = BorderStroke(
+                                if (isSpeaking || isFlagged) 2.dp else 1.dp,
+                                borderColor
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    if (state.humanTapToHearWord) {
+                                        onTapWordToHear(idx, w)
+                                    } else {
+                                        onToggleWordFlag(idx)
+                                    }
+                                }
+                                .testTag("human_word_$idx")
+                        ) {
+                            Text(
+                                text = w,
+                                fontFamily = StoryArabicFontFamily,
+                                fontSize = textSizeSp.sp,
+                                lineHeight = (textSizeSp * 1.85f).sp,
+                                color = textColor,
+                                fontWeight = if (isSpeaking || isFlagged) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSpeaking) LearnerBlueContainer else WarmOffWhite,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSpeaking) LearnerBlue else WarmBorder
+                            ),
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onTapWordToHear(idx, w) }
+                                .testTag("human_word_speaker_$idx")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = "اسمع كلمة $w",
+                                    tint = if (isSpeaking) LearnerBlue else MutedNavy,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1413,7 +1486,7 @@ private fun SentenceResultWordsFlow(
     words: List<WordResult>,
     speakingWord: String?,
     textSizeSp: Float,
-    onHearWord: (String) -> Unit
+    onHearWord: (Int, String) -> Unit
 ) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1444,7 +1517,7 @@ private fun SentenceResultWordsFlow(
                 shape = RoundedCornerShape(10.dp),
                 color = bg,
                 border = border,
-                modifier = Modifier.clickable { onHearWord(word.expectedWord) }
+                modifier = Modifier.clickable { onHearWord(word.position, word.expectedWord) }
             ) {
                 Text(
                     text = word.expectedWord,
@@ -1466,7 +1539,7 @@ private fun CorrectStepContent(
     state: ReadingUiState,
     hasMicPermission: Boolean,
     onRequestMic: () -> Unit,
-    onHearWord: (String) -> Unit,
+    onHearWordInSentence: (String, Int, String) -> Unit,
     onOverrideWord: (String, Int) -> Unit,
     onMarkHumanRetryWordCorrect: (String, Int) -> Unit,
     onRetryAiFeedback: (String) -> Unit,
@@ -1524,7 +1597,7 @@ private fun CorrectStepContent(
                     words = rec.words,
                     speakingWord = state.speakingWord,
                     textSizeSp = textSizeSp,
-                    onHearWord = onHearWord
+                    onHearWord = { pos, word -> onHearWordInSentence(rec.sentenceId, pos, word) }
                 )
             }
         }
@@ -1532,7 +1605,7 @@ private fun CorrectStepContent(
         SentenceAiFeedbackCard(
             record = rec,
             onOverrideWord = onOverrideWord,
-            onHearWord = onHearWord,
+            onHearWord = onHearWordInSentence,
             onRetryFeedback = onRetryAiFeedback
         )
     }
@@ -1637,7 +1710,9 @@ private fun CorrectStepContent(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { onHearWord(word.expectedWord) }
+                            .clickable {
+                                onHearWordInSentence(sentenceId, word.position, word.expectedWord)
+                            }
                     ) {
                         Text(
                             text = word.expectedWord,
@@ -1653,7 +1728,11 @@ private fun CorrectStepContent(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { onHearWord(word.expectedWord) }) {
+                        OutlinedButton(
+                            onClick = {
+                                onHearWordInSentence(sentenceId, word.position, word.expectedWord)
+                            }
+                        ) {
                             Text("اسمعها")
                         }
                         Button(
@@ -1693,6 +1772,7 @@ private fun RoundDictationStepContent(
     state: ReadingUiState,
     onSpeakSentence: (com.example.domain.dictation.DictationTargetWord) -> Unit,
     onSpeakWord: (String) -> Unit,
+    onSpeakTargetWord: (com.example.domain.dictation.DictationTargetWord) -> Unit,
     onToggleSlow: () -> Unit,
     onStage1Pick: (String) -> Unit,
     onStage2PickTile: (Int) -> Unit,
@@ -1736,6 +1816,7 @@ private fun RoundDictationStepContent(
         slowMode = state.slowMode,
         onSpeakSentence = onSpeakSentence,
         onSpeakWord = onSpeakWord,
+        onSpeakTargetWord = onSpeakTargetWord,
         onToggleSlow = onToggleSlow,
         onStage1Pick = onStage1Pick,
         onStage2PickTile = onStage2PickTile,
@@ -1758,7 +1839,7 @@ private fun RoundFinishStepContent(
     onRetryCoach: () -> Unit,
     onHumanPassLesson: () -> Unit,
     onHumanDeferLesson: () -> Unit,
-    onHearWord: (String) -> Unit,
+    onHearWordInSentence: (String, Int, String) -> Unit,
     onNextRound: () -> Unit,
     onDone: () -> Unit
 ) {
@@ -1769,9 +1850,11 @@ private fun RoundFinishStepContent(
 
     if (isHumanFlow && isLastRound) {
         val totalWords = state.sentenceAttempts.sumOf { it.words.size }
-        val flaggedWords = state.sentenceAttempts
-            .flatMap { it.words }
-            .filter { it.status.isFlaggedForPractice && !it.wasOverridden }
+        val flaggedWords = state.sentenceAttempts.flatMap { rec ->
+            rec.words
+                .filter { it.status.isFlaggedForPractice && !it.wasOverridden }
+                .map { w -> rec.sentenceId to w }
+        }
         val correctWords = (totalWords - flaggedWords.size).coerceAtLeast(0)
 
         Card(
@@ -1831,12 +1914,14 @@ private fun RoundFinishStepContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        flaggedWords.forEach { w ->
+                        flaggedWords.forEach { (sId, w) ->
                             Surface(
                                 color = CalmAmberContainer,
                                 shape = RoundedCornerShape(8.dp),
                                 border = BorderStroke(1.dp, CalmAmber.copy(alpha = 0.5f)),
-                                modifier = Modifier.clickable { onHearWord(w.expectedWord) }
+                                modifier = Modifier.clickable {
+                                    onHearWordInSentence(sId, w.position, w.expectedWord)
+                                }
                             ) {
                                 Text(
                                     text = w.expectedWord,

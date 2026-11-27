@@ -2,7 +2,12 @@ package com.example.data.content
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.seed.SeedRepository
+import com.example.domain.model.StoryText
+import com.example.domain.reading.ArabicTextUtils
+import com.example.domain.reading.tokenizeSentenceForHumanGrading
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -75,8 +80,6 @@ class BundledContentTest {
 
     @Test
     fun `shipped manifest resolves bundled narration and covers, unknown ids stay null`() {
-        // The APK now ships real content (AI Studio narration + covers). Missing/empty
-        // manifests are covered by the malformed-input test below.
         val context = ApplicationProvider.getApplicationContext<Context>()
         val bundled = BundledContent(context)
 
@@ -95,6 +98,179 @@ class BundledContentTest {
         assertNull(bundled.sentenceAudio("level1_goal", 99))
         assertNull(bundled.sentenceAudio("unknown_story", 0))
         assertNull(bundled.cover("unknown_story"))
+    }
+
+    @Test
+    fun `parses optional words and dictationWords timings and returns null when absent or invalid`() {
+        val json = """
+            {
+              "version": 1,
+              "texts": {
+                "level1_goal": {
+                  "sentences": {
+                    "0": "s0.m4a",
+                    "1": "s1.m4a"
+                  },
+                  "words": {
+                    "0": [[120, 460], [480, 890], [920, 1210], [1240, 1780]],
+                    "2": [[100, 400]],
+                    "bad_non_monotonic": [[300, 500], [200, 600]],
+                    "3": [[500, 500]]
+                  },
+                  "dictation": {
+                    "0": "d0.m4a"
+                  },
+                  "dictationWords": {
+                    "0": [[80, 420], [450, 910]]
+                  },
+                  "cover": "cover.webp"
+                },
+                "level1_cycling": {
+                  "sentences": {
+                    "0": "s0.m4a"
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val bundled = BundledContent(json)
+
+        assertEquals(120L to 460L, bundled.wordSegment("level1_goal", 0, 0))
+        assertEquals(1240L to 1780L, bundled.wordSegment("level1_goal", 0, 3))
+        assertNull(bundled.wordSegment("level1_goal", 0, 4))
+        assertNull(bundled.wordSegment("level1_goal", 1, 0))
+        assertNull(bundled.wordSegment("level1_goal", 3, 0))
+        assertNull(bundled.wordSegment("level1_cycling", 0, 0))
+        assertNull(bundled.wordSegment("unknown", 0, 0))
+
+        val clip = bundled.wordClip("level1_goal", sentenceIndex = 0, wordIndex = 1)
+        assertNotNull(clip)
+        assertEquals("content/level1_goal/s0.m4a", clip!!.assetPath)
+        assertEquals(480L, clip.startMs)
+        assertEquals(890L, clip.endMs)
+
+        // Sentence 2 has word timings in JSON, but no sentence audio entry -> wordClip resolves null
+        assertEquals(100L to 400L, bundled.wordSegment("level1_goal", 2, 0))
+        assertNull(bundled.wordClip("level1_goal", sentenceIndex = 2, wordIndex = 0))
+
+        // Dictation word timings
+        assertEquals(450L to 910L, bundled.dictationWordSegment("level1_goal", 0, 1))
+        val dictClip = bundled.wordClip("level1_goal", sentenceIndex = 0, wordIndex = 1, isDictation = true)
+        assertNotNull(dictClip)
+        assertEquals("content/level1_goal/d0.m4a", dictClip!!.assetPath)
+        assertEquals(450L, dictClip.startMs)
+        assertEquals(910L, dictClip.endMs)
+    }
+
+    @Test
+    fun `manifest consistency check verifies word timing counts and monotonic bounds against app tokenizer`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val storiesById = SeedRepository(context).getAllTexts().associateBy { it.id }
+        assertTrue("Expected seed stories to load", storiesById.isNotEmpty())
+
+        // 1. Confirm all curriculum sentences produce identical token counts across reading/dictation UI tokenizers
+        for (story in storiesById.values) {
+            for (sentence in story.sentences) {
+                val chipCount = ArabicTextUtils.tokenizeSentenceChips(sentence.text).size
+                val rawCount = ArabicTextUtils.tokenizeRawWords(sentence.text).size
+                val humanCount = tokenizeSentenceForHumanGrading(sentence.text).size
+                assertEquals("Tokenizer mismatch in ${story.id}/${sentence.id}", chipCount, rawCount)
+                assertEquals("Human tokenizer mismatch in ${story.id}/${sentence.id}", chipCount, humanCount)
+            }
+        }
+
+        // 2. Validate shipped assets/content/manifest.json (stories without timings pass; any present timings must match)
+        val shippedRawJson = context.assets.open(BundledContent.MANIFEST_PATH)
+            .bufferedReader(Charsets.UTF_8)
+            .use { it.readText() }
+        val shippedParsed = BundledContent.parseManifest(shippedRawJson)
+        assertManifestWordTimingsConsistent(shippedParsed, storiesById)
+
+        // 3. Also verify validator enforces exact token counts & monotonicity when timings ARE present
+        val goal = storiesById.getValue("level1_goal")
+        val s0Count = ArabicTextUtils.tokenizeSentenceChips(goal.sentences[0].text).size
+        val s0PairsJson = (0 until s0Count).joinToString(", ") { i ->
+            "[${i * 300 + 50}, ${(i + 1) * 300}]"
+        }
+        val populatedManifestJson = """
+            {
+              "version": 1,
+              "texts": {
+                "level1_goal": {
+                  "sentences": { "0": "s0.m4a" },
+                  "words": { "0": [$s0PairsJson] }
+                },
+                "level1_cycling": {
+                  "sentences": { "0": "s0.m4a" }
+                }
+              }
+            }
+        """.trimIndent()
+        assertManifestWordTimingsConsistent(
+            BundledContent.parseManifest(populatedManifestJson),
+            storiesById
+        )
+    }
+
+    private fun assertManifestWordTimingsConsistent(
+        manifestEntries: Map<String, BundledTextAssets>,
+        storiesById: Map<String, StoryText>
+    ) {
+        for ((storyId, assets) in manifestEntries) {
+            val story = storiesById[storyId]
+            if (assets.words.isNotEmpty()) {
+                assertNotNull("Story '$storyId' in manifest.json not found in seed_texts.json", story)
+                for ((sentenceIdx, timings) in assets.words) {
+                    assertTrue(
+                        "Sentence index $sentenceIdx out of bounds for $storyId",
+                        sentenceIdx in story!!.sentences.indices
+                    )
+                    val expectedTokens = ArabicTextUtils.tokenizeSentenceChips(story.sentences[sentenceIdx].text)
+                    assertEquals(
+                        "Word timing count mismatch for $storyId sentence[$sentenceIdx]",
+                        expectedTokens.size,
+                        timings.size
+                    )
+                    assertMonotonicStartBeforeEnd("$storyId sentence[$sentenceIdx]", timings)
+                }
+            }
+            if (assets.dictationWords.isNotEmpty()) {
+                assertNotNull("Story '$storyId' in manifest.json not found in seed_texts.json", story)
+                for ((dictIdx, timings) in assets.dictationWords) {
+                    assertTrue(
+                        "Dictation index $dictIdx out of bounds for $storyId",
+                        dictIdx in story!!.dictationSentences.indices
+                    )
+                    val expectedTokens = ArabicTextUtils.tokenizeSentenceChips(story.dictationSentences[dictIdx].text)
+                    assertEquals(
+                        "Dictation word timing count mismatch for $storyId dictation[$dictIdx]",
+                        expectedTokens.size,
+                        timings.size
+                    )
+                    assertMonotonicStartBeforeEnd("$storyId dictation[$dictIdx]", timings)
+                }
+            }
+        }
+    }
+
+    private fun assertMonotonicStartBeforeEnd(label: String, timings: List<Pair<Long, Long>>) {
+        var prevStart = -1L
+        var prevEnd = -1L
+        timings.forEachIndexed { wIdx, (startMs, endMs) ->
+            assertTrue("$label word[$wIdx] startMs ($startMs) must be >= 0", startMs >= 0L)
+            assertTrue("$label word[$wIdx] expected start < end, got [$startMs, $endMs]", startMs < endMs)
+            assertTrue(
+                "$label word[$wIdx] non-monotonic start ($startMs < $prevStart)",
+                startMs >= prevStart
+            )
+            assertTrue(
+                "$label word[$wIdx] non-monotonic end ($endMs < $prevEnd)",
+                endMs >= prevEnd
+            )
+            prevStart = startMs
+            prevEnd = endMs
+        }
     }
 
     @Test

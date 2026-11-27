@@ -186,6 +186,14 @@ object ArabicTextUtils {
         return merged
     }
 
+    /**
+     * Splits a sentence into tappable word chips using the exact whitespace rule
+     * used by the reading UI (`split(Regex("\\s+")).filter { it.isNotBlank() }`).
+     */
+    fun tokenizeSentenceChips(input: String): List<String> {
+        return input.split(WHITESPACE_REGEX).filter { it.isNotBlank() }
+    }
+
     fun tokenizeRawWords(input: String): List<String> {
         return input
             .trim()

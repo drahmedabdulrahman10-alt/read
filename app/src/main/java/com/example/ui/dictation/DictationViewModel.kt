@@ -12,6 +12,7 @@ import com.example.data.local.prefs.AppSettings
 import com.example.data.local.prefs.SettingsDataStore
 import com.example.data.speech.AudioPlayer
 import com.example.data.speech.TtsEngine
+import com.example.data.speech.WordAudioContext
 import com.example.data.speech.WordSpeaker
 import com.example.domain.dictation.DictationStage
 import com.example.domain.dictation.DictationTargetWord
@@ -29,6 +30,7 @@ import com.example.domain.practice.PracticeGoalLogic
 import com.example.domain.practice.PracticeSessionAccumulator
 import com.example.domain.reading.ArabicTextUtils
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -108,6 +110,7 @@ class DictationViewModel(
         DictationUiState(mode = mode, inputMethod = inputMethod)
     )
     val uiState: StateFlow<DictationUiState> = _uiState.asStateFlow()
+    val noVoiceEvents: SharedFlow<Unit> = wordSpeaker.noVoiceEvents
 
     private val practiceAccumulator = PracticeSessionAccumulator()
     private val hasExplicitDictationSentences: Boolean
@@ -192,8 +195,36 @@ class DictationViewModel(
         viewModelScope.launch { settingsDataStore.dismissTtsNotice() }
     }
 
-    fun speakWord(word: String) {
-        wordSpeaker.speak(rawWord = word, scope = viewModelScope)
+    fun speakWord(word: String, wordContext: WordAudioContext? = null) {
+        wordSpeaker.speak(rawWord = word, scope = viewModelScope, wordContext = wordContext)
+    }
+
+    fun speakStagedTargetWord(target: DictationTargetWord) {
+        val ctx = if (textId.isNotBlank() && target.sentenceIndex >= 0 && target.wordIndex >= 0) {
+            WordAudioContext(
+                storyId = textId,
+                sentenceIndex = target.sentenceIndex,
+                wordIndex = target.wordIndex,
+                isDictation = hasExplicitDictationSentences
+            )
+        } else {
+            null
+        }
+        speakWord(target.rawWord, ctx)
+    }
+
+    fun speakWordInSentence(word: String, sentenceIndex: Int, wordIndex: Int) {
+        val ctx = if (textId.isNotBlank() && sentenceIndex >= 0 && wordIndex >= 0) {
+            WordAudioContext(
+                storyId = textId,
+                sentenceIndex = sentenceIndex,
+                wordIndex = wordIndex,
+                isDictation = hasExplicitDictationSentences
+            )
+        } else {
+            null
+        }
+        speakWord(word, ctx)
     }
 
     private fun buildPaperWords(sentences: List<DictationSentenceItem>): List<PaperWordMark> {

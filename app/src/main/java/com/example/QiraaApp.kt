@@ -47,7 +47,7 @@ class AppContainer(application: Application) {
     val repository: AppRepository = AppRepository(application, database, seedRepository, moshi)
 
     val wavRecorder: WavRecorder = WavRecorder(application)
-    val audioPlayer: AudioPlayer = AudioPlayer()
+    val audioPlayer: AudioPlayer = AudioPlayer(application)
     val ttsEngine: TtsEngine = TtsEngine(application)
     val deviceListener: DeviceListener = DeviceListener(application, settingsDataStore).also {
         it.initializeStartupSupport()
@@ -55,7 +55,13 @@ class AppContainer(application: Application) {
 
     val aiProvider: AiProvider = GeminiProvider(application, settingsDataStore)
     val geminiListener: GeminiListener = GeminiListener(aiProvider, settingsDataStore)
-    val wordSpeaker: WordSpeaker = WordSpeaker(ttsEngine, audioPlayer, aiProvider, settingsDataStore)
+    val wordSpeaker: WordSpeaker = WordSpeaker(
+        ttsEngine = ttsEngine,
+        audioPlayer = audioPlayer,
+        aiProvider = aiProvider,
+        settingsDataStore = settingsDataStore,
+        bundledContent = bundledContent
+    )
 
     val readingCoordinator: ReadingCoordinator = ReadingCoordinator(
         context = application,
