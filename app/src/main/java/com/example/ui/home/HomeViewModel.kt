@@ -12,6 +12,7 @@ import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.MasteryConfig
 import com.example.domain.model.StoryText
 import com.example.domain.practice.PracticeGoalLogic
+import com.example.domain.progress.LevelProgressLogic
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -64,7 +65,9 @@ class HomeViewModel(
         selectedTabs,
         settingsDataStore.settingsFlow
     ) { progressMap, unlockedLevels, dailyRoundsMap, tabs, settings ->
+        // Stories the parent hid never reach the child's home screen.
         val grouped = repository.allTexts.groupBy { it.level }
+            .mapValues { (_, stories) -> LevelProgressLogic.visibleStories(stories, settings.hiddenStoryIds) }
         val todayIso = repository.currentDateIso()
         val todayRounds = dailyRoundsMap[todayIso] ?: 0
         val streak = PracticeGoalLogic.calculateForgivingPracticeStreak(

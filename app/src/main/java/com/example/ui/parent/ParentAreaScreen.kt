@@ -279,6 +279,8 @@ fun ParentAreaScreen(
                                 onRemoveWord = { viewModel.removeWordFromBank(it) }
                             )
                         } else {
+                            ParentProgressSection(viewModel = viewModel)
+                            Spacer(modifier = Modifier.height(12.dp))
                             ParentSettingsContent(
                                 state = state,
                                 highlightAiOnboarding = openAiSetup,

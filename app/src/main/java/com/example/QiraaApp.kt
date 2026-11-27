@@ -34,17 +34,24 @@ class AppContainer(application: Application) {
     val database: AppDatabase = Room.databaseBuilder(
         application,
         AppDatabase::class.java,
-        "qiraa_imlaa_db"
+        AppDatabase.DATABASE_NAME
     ).addMigrations(
         AppDatabase.MIGRATION_1_2,
         AppDatabase.MIGRATION_2_3,
-        AppDatabase.MIGRATION_3_4
+        AppDatabase.MIGRATION_3_4,
+        AppDatabase.MIGRATION_4_5
     ).build()
 
     val seedRepository: SeedRepository = SeedRepository(application, moshi)
     val bundledContent: BundledContent = BundledContent(application, moshi)
     val settingsDataStore: SettingsDataStore = SettingsDataStore(application)
-    val repository: AppRepository = AppRepository(application, database, seedRepository, moshi)
+    val repository: AppRepository = AppRepository(
+        application,
+        database,
+        seedRepository,
+        moshi,
+        levelControlsFlow = settingsDataStore.levelControlsFlow
+    )
 
     val wavRecorder: WavRecorder = WavRecorder(application)
     val audioPlayer: AudioPlayer = AudioPlayer(application)

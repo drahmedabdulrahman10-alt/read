@@ -25,6 +25,14 @@ import com.example.domain.model.PracticeDay
 import com.example.domain.model.ReadingListenerDefaultPreference
 import com.example.domain.model.SpeechEngineMode
 import com.example.domain.practice.ErrorPatternItem
+import com.example.domain.progress.BackupImportPreview
+import com.example.domain.progress.LevelProgressLogic
+import com.example.domain.progress.ProgressBackupPayload
+import com.example.domain.progress.StoryCompletion
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -75,6 +83,34 @@ data class ParentUiState(
     val isLoadingSmartSummary: Boolean = false,
     val smartSummaryText: String? = null,
     val smartSummaryError: String? = null
+)
+
+/** One story row in "إدارة المستويات والقصص". */
+data class ManagedStoryUi(
+    val id: String,
+    val title: String,
+    val completion: StoryCompletion,
+    val hidden: Boolean,
+    val canHide: Boolean
+)
+
+data class ManagedLevelUi(
+    val level: Int,
+    val isOpen: Boolean,
+    val stories: List<ManagedStoryUi>
+)
+
+data class LevelManagementUi(
+    val maxLevel: Int = 1,
+    val parentUnlockedUpToLevel: Int = 1,
+    val levels: List<ManagedLevelUi> = emptyList(),
+    val messageAr: String? = null
+)
+
+data class BackupUi(
+    val isWorking: Boolean = false,
+    val messageAr: String? = null,
+    val pendingImport: BackupImportPreview? = null
 )
 
 class ParentViewModel(
@@ -427,6 +463,190 @@ class ParentViewModel(
         viewModelScope.launch {
             repository.removeWordFromBank(word)
         }
+    }
+
+    // --- Level & story management ("إدارة المستويات والقصص") ---
+
+    private val levelMessage = MutableStateFlow<String?>(null)
+
+    val levelManagement: StateFlow<LevelManagementUi> = combine(
+        settingsDataStore.settingsFlow,
+        repository.observeProgressMap(),
+        repository.observeUnlockedLevels(),
+        levelMessage
+    ) { settings, progressMap, unlockedLevels, msg ->
+        val all = repository.allTexts
+        val levels = all.groupBy { it.level }.toSortedMap().map { (level, stories) ->
+            ManagedLevelUi(
+                level = level,
+                isOpen = level in unlockedLevels,
+                stories = stories.map { story ->
+                    ManagedStoryUi(
+                        id = story.id,
+                        title = story.title,
+                        completion = LevelProgressLogic.completionState(progressMap[story.id]),
+                        hidden = story.id in settings.hiddenStoryIds,
+                        canHide = LevelProgressLogic.canHide(story.id, all, settings.hiddenStoryIds)
+                    )
+                }
+            )
+        }
+        LevelManagementUi(
+            maxLevel = all.maxOfOrNull { it.level } ?: 1,
+            parentUnlockedUpToLevel = settings.parentUnlockedUpToLevel,
+            levels = levels,
+            messageAr = msg
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LevelManagementUi())
+
+    fun setParentUnlockedUpToLevel(level: Int) {
+        viewModelScope.launch {
+            settingsDataStore.setParentUnlockedUpToLevel(level)
+            levelMessage.value = if (level <= 1) {
+                "المستويات تُفتح الآن بتقدّم الطفل فقط."
+            } else {
+                "تم فتح المستويات حتى المستوى $level."
+            }
+        }
+    }
+
+    fun setStoryDoneByParent(storyId: String, done: Boolean) {
+        viewModelScope.launch {
+            val ok = repository.setStoryDoneByParent(storyId, done)
+            levelMessage.value = if (ok) null else "الطفل أنجز هذه القصة بنفسه، فلا يمكن إلغاؤها."
+        }
+    }
+
+    fun setStoryHidden(storyId: String, hidden: Boolean) {
+        viewModelScope.launch {
+            var blocked = false
+            settingsDataStore.updateLevelControls { controls ->
+                if (hidden && !LevelProgressLogic.canHide(storyId, repository.allTexts, controls.hiddenStoryIds)) {
+                    blocked = true
+                    controls
+                } else {
+                    controls.copy(
+                        hiddenStoryIds = if (hidden) {
+                            controls.hiddenStoryIds + storyId
+                        } else {
+                            controls.hiddenStoryIds - storyId
+                        }
+                    )
+                }
+            }
+            levelMessage.value = if (blocked) "لازم تفضل قصة واحدة على الأقل ظاهرة في كل مستوى." else null
+        }
+    }
+
+    fun clearLevelMessage() {
+        levelMessage.value = null
+    }
+
+    // --- Progress backup file ("حفظ واستعادة التقدّم") ---
+
+    private val backupState = MutableStateFlow(BackupUi())
+    val backup: StateFlow<BackupUi> = backupState
+    private var pendingPayload: ProgressBackupPayload? = null
+
+    private fun appVersionName(): String = runCatching {
+        appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName.orEmpty()
+    }.getOrDefault("")
+
+    /** Writes the backup file and hands it to [onReady] so the screen can share it. */
+    fun exportBackupForShare(onReady: (File) -> Unit) {
+        viewModelScope.launch {
+            backupState.value = BackupUi(isWorking = true)
+            val result = runCatching {
+                repository.writeBackupFile(settingsDataStore.getLevelControls(), appVersionName())
+            }
+            val file = result.getOrNull()
+            if (file != null) {
+                backupState.value = BackupUi(
+                    messageAr = "تم تجهيز ملف النسخة الاحتياطية. احفظه في مكان آمن (واتساب أو Drive)."
+                )
+                onReady(file)
+            } else {
+                backupState.value = BackupUi(messageAr = "تعذّر تجهيز ملف النسخة الاحتياطية.")
+            }
+        }
+    }
+
+    fun exportBackupToUri(uri: Uri) {
+        viewModelScope.launch {
+            backupState.value = BackupUi(isWorking = true)
+            val result = runCatching {
+                val json = repository.encodeBackup(
+                    repository.buildBackupPayload(settingsDataStore.getLevelControls(), appVersionName())
+                )
+                withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    } ?: error("no output stream")
+                }
+            }
+            backupState.value = BackupUi(
+                messageAr = if (result.isSuccess) "تم حفظ النسخة الاحتياطية في الملف." else "تعذّر حفظ الملف."
+            )
+        }
+    }
+
+    fun loadBackupFromUri(uri: Uri) {
+        viewModelScope.launch {
+            backupState.value = BackupUi(isWorking = true)
+            val text = runCatching {
+                withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openInputStream(uri)?.use { input ->
+                        input.readBytes().toString(Charsets.UTF_8)
+                    }
+                }
+            }.getOrNull()
+            if (text.isNullOrBlank()) {
+                backupState.value = BackupUi(messageAr = "تعذّرت قراءة الملف.")
+                return@launch
+            }
+            loadBackupFromText(text)
+        }
+    }
+
+    /** Validates a backup and shows its summary for the parent to confirm. */
+    fun loadBackupFromText(text: String) {
+        repository.decodeBackup(text)
+            .onSuccess { payload ->
+                pendingPayload = payload
+                backupState.value = BackupUi(pendingImport = repository.previewBackup(payload))
+            }
+            .onFailure { backupState.value = BackupUi(messageAr = it.message) }
+    }
+
+    fun confirmImport() {
+        val payload = pendingPayload ?: return
+        viewModelScope.launch {
+            backupState.value = BackupUi(isWorking = true)
+            val result = runCatching {
+                repository.importBackup(payload)
+                settingsDataStore.updateLevelControls { local ->
+                    LevelProgressLogic.mergeControls(
+                        local = local,
+                        importedLevel = payload.parentUnlockedUpToLevel,
+                        importedHidden = payload.hiddenStoryIds.toSet(),
+                        allTexts = repository.allTexts
+                    )
+                }
+            }
+            pendingPayload = null
+            backupState.value = BackupUi(
+                messageAr = if (result.isSuccess) {
+                    "تمت استعادة التقدّم ودمجه مع الموجود على الجهاز."
+                } else {
+                    "تعذّرت استعادة التقدّم؛ لم يتغيّر شيء."
+                }
+            )
+        }
+    }
+
+    fun cancelImport() {
+        pendingPayload = null
+        backupState.value = BackupUi()
     }
 
     fun resetProgress() {

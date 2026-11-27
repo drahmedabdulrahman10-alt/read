@@ -17,11 +17,18 @@ import com.example.domain.model.ReadingListenerDefaultPreference
 import com.example.domain.model.ReadingListenerMode
 import com.example.domain.model.SpeechEngineMode
 import com.example.domain.practice.PracticeGoalLogic
+import com.example.domain.progress.LevelControls
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.util.concurrent.atomic.AtomicReference
 
-private val Context.appDataStore: DataStore<Preferences> by preferencesDataStore(name = "qiraa_settings")
+/** DataStore file name -> datastore/qiraa_settings.preferences_pb (referenced by the backup rules). */
+private const val SETTINGS_DATASTORE_NAME = "qiraa_settings"
+
+private val Context.appDataStore: DataStore<Preferences> by preferencesDataStore(name = SETTINGS_DATASTORE_NAME)
 
 data class AppSettings(
     val aiEnabled: Boolean = false,
@@ -45,7 +52,11 @@ data class AppSettings(
     val lastReadingListenerMode: ReadingListenerMode? = null,
     /** Parent's explicit consent to send the child's voice/photos to Gemini. Default: no. */
     val childDataAiConsent: Boolean = false,
-    val childDataAiConsentAtMs: Long = 0L
+    val childDataAiConsentAtMs: Long = 0L,
+    /** Parent choice: levels 1..N are open in addition to the levels the child earned. */
+    val parentUnlockedUpToLevel: Int = 1,
+    /** Stories the parent hid from the child's home screen. */
+    val hiddenStoryIds: Set<String> = emptySet()
 ) {
     /**
      * True only when AI is on, a key exists AND the parent consented to child data leaving the device.
@@ -55,8 +66,33 @@ data class AppSettings(
         get() = aiEnabled && hasApiKey && childDataAiConsent
 }
 
-class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
+class SettingsDataStore(
+    private val dataStore: DataStore<Preferences>,
+    private val decryptApiKey: (String) -> String = KeystoreCrypto::decrypt,
+    /**
+     * True when the stored ciphertext really decrypts to a non-blank key. Overridable for tests;
+     * production uses the AndroidKeyStore-backed [decryptApiKey].
+     */
+    private val apiKeyUsable: (String) -> Boolean = { decryptApiKey(it).isNotBlank() }
+) {
     constructor(context: Context) : this(context.appDataStore)
+
+    /** Last ciphertext known to decrypt fine (avoids a Keystore call on every settings emission). */
+    private val knownGoodCipher = AtomicReference<String?>(null)
+
+    private fun isCipherUsable(cipher: String): Boolean {
+        if (cipher.isBlank()) return false
+        if (knownGoodCipher.get() == cipher) return true
+        val ok = try {
+            apiKeyUsable(cipher)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+        if (ok) knownGoodCipher.set(cipher)
+        return ok
+    }
 
     private object Keys {
         val AI_ENABLED = booleanPreferencesKey("ai_enabled")
@@ -86,12 +122,55 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
         val LAST_READING_LISTENER_MODE = stringPreferencesKey("last_reading_listener_mode")
         val CHILD_DATA_AI_CONSENT = booleanPreferencesKey("child_data_ai_consent")
         val CHILD_DATA_AI_CONSENT_AT_MS = longPreferencesKey("child_data_ai_consent_at_ms")
+        val PARENT_UNLOCKED_UP_TO_LEVEL = intPreferencesKey("parent_unlocked_up_to_level")
+        val HIDDEN_STORY_IDS_CSV = stringPreferencesKey("hidden_story_ids_csv")
     }
+
+    private fun parseHiddenIds(csv: String?): Set<String> =
+        csv.orEmpty().split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+    /** Level controls only (no Keystore work); drives level unlocking and the child's home list. */
+    val levelControlsFlow: Flow<LevelControls> = dataStore.data.map { prefs ->
+        LevelControls(
+            parentUnlockedUpToLevel = (prefs[Keys.PARENT_UNLOCKED_UP_TO_LEVEL] ?: 1).coerceAtLeast(1),
+            hiddenStoryIds = parseHiddenIds(prefs[Keys.HIDDEN_STORY_IDS_CSV])
+        )
+    }.distinctUntilChanged()
+
+    suspend fun setParentUnlockedUpToLevel(level: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.PARENT_UNLOCKED_UP_TO_LEVEL] = level.coerceAtLeast(1)
+        }
+    }
+
+    suspend fun setHiddenStoryIds(ids: Set<String>) {
+        dataStore.edit { prefs ->
+            prefs[Keys.HIDDEN_STORY_IDS_CSV] = ids.filter { it.isNotBlank() }.sorted().joinToString(",")
+        }
+    }
+
+    /** Atomically reads the current level controls, applies [transform] and stores the result. */
+    suspend fun updateLevelControls(transform: (LevelControls) -> LevelControls) {
+        dataStore.edit { prefs ->
+            val current = LevelControls(
+                parentUnlockedUpToLevel = (prefs[Keys.PARENT_UNLOCKED_UP_TO_LEVEL] ?: 1).coerceAtLeast(1),
+                hiddenStoryIds = parseHiddenIds(prefs[Keys.HIDDEN_STORY_IDS_CSV])
+            )
+            val next = transform(current)
+            prefs[Keys.PARENT_UNLOCKED_UP_TO_LEVEL] = next.parentUnlockedUpToLevel.coerceAtLeast(1)
+            prefs[Keys.HIDDEN_STORY_IDS_CSV] =
+                next.hiddenStoryIds.filter { it.isNotBlank() }.sorted().joinToString(",")
+        }
+    }
+
+    suspend fun getLevelControls(): LevelControls = levelControlsFlow.first()
 
     val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
         val defaults = GeminiModelsConfig()
         val encryptedKey = prefs[Keys.ENCRYPTED_API_KEY].orEmpty()
-        val hasKey = encryptedKey.isNotBlank()
+        // Ciphertext alone is not enough: after a restore the Keystore key is gone and the
+        // ciphertext decrypts to "" (ghost key). Only a really usable key counts.
+        val hasKey = isCipherUsable(encryptedKey)
         val defaultMode = if (hasKey) SpeechEngineMode.BOTH else SpeechEngineMode.DEVICE
         val storedEngineName = prefs[Keys.ENGINE_MODE]
         val engineMode = storedEngineName
@@ -169,7 +248,9 @@ class SettingsDataStore(private val dataStore: DataStore<Preferences>) {
                 prefs[Keys.CHILD_DATA_AI_CONSENT_AT_MS] ?: 0L
             } else {
                 0L
-            }
+            },
+            parentUnlockedUpToLevel = (prefs[Keys.PARENT_UNLOCKED_UP_TO_LEVEL] ?: 1).coerceAtLeast(1),
+            hiddenStoryIds = parseHiddenIds(prefs[Keys.HIDDEN_STORY_IDS_CSV])
         )
     }
 

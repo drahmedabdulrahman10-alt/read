@@ -21,6 +21,9 @@ interface TextProgressDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: TextProgressEntity)
 
+    @Query("SELECT * FROM text_progress")
+    suspend fun getAllSnapshot(): List<TextProgressEntity>
+
     @Query("DELETE FROM text_progress")
     suspend fun clearAll()
 }
@@ -74,6 +77,9 @@ interface ReadingSessionSummaryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: ReadingSessionSummaryEntity)
 
+    @Query("SELECT * FROM reading_session_summaries ORDER BY timestamp ASC")
+    suspend fun getAllSnapshot(): List<ReadingSessionSummaryEntity>
+
     @Query("DELETE FROM reading_session_summaries")
     suspend fun clearAll()
 }
@@ -85,6 +91,9 @@ interface DictationMistakeDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: DictationMistakeEntity): Long
+
+    @Query("SELECT * FROM dictation_mistakes ORDER BY timestamp DESC")
+    suspend fun getAllSnapshot(): List<DictationMistakeEntity>
 
     @Query("UPDATE dictation_mistakes SET wasOverridden = 1 WHERE id = :id")
     suspend fun markOverridden(id: Long)
@@ -103,6 +112,9 @@ interface WordBankDao {
 
     @Query("SELECT * FROM word_bank WHERE word = :word")
     suspend fun getByWord(word: String): WordBankEntity?
+
+    @Query("SELECT * FROM word_bank")
+    suspend fun getAllSnapshot(): List<WordBankEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: WordBankEntity)
@@ -125,6 +137,9 @@ interface DailyPracticeDao {
     @Query("SELECT * FROM daily_practice WHERE dateIso = :dateIso")
     suspend fun getByDate(dateIso: String): DailyPracticeEntity?
 
+    @Query("SELECT * FROM daily_practice ORDER BY dateIso ASC")
+    suspend fun getAllSnapshot(): List<DailyPracticeEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: DailyPracticeEntity)
 
@@ -141,7 +156,7 @@ interface DailyPracticeDao {
         WordBankEntity::class,
         DailyPracticeEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -153,6 +168,17 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun dailyPracticeDao(): DailyPracticeDao
 
     companion object {
+        /** Real on-disk database name (databases/qiraa_imlaa_db, + -wal/-shm). Used by backup rules. */
+        const val DATABASE_NAME = "qiraa_imlaa_db"
+
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `text_progress` ADD COLUMN `passedByParent` INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(

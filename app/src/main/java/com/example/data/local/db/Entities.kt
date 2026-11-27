@@ -13,7 +13,9 @@ data class TextProgressEntity(
     val questionsAnswered: Int = 0,
     val passedDictationModesCsv: String = "",
     @ColumnInfo(defaultValue = "") val completedRoundsCsv: String = "",
-    @ColumnInfo(defaultValue = "0") val passedByHuman: Boolean = false
+    @ColumnInfo(defaultValue = "0") val passedByHuman: Boolean = false,
+    /** True when a parent marked the story "already done" from the parent area (not earned by the child). */
+    @ColumnInfo(defaultValue = "0") val passedByParent: Boolean = false
 )
 
 @Entity(tableName = "reading_attempt_logs")

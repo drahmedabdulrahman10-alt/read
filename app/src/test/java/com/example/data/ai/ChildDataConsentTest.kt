@@ -102,7 +102,7 @@ class ChildDataConsentTest {
             tempFolder.newFile("summary_off.preferences_pb")
         }
         dataStore.edit { it[encryptedKeyPref] = "not-a-real-ciphertext" }
-        val offStore = SettingsDataStore(dataStore)
+        val offStore = SettingsDataStore(dataStore, apiKeyUsable = { true })
         offStore.setAiEnabled(false)
         val settings = offStore.settingsFlow.first()
         assertTrue(settings.hasApiKey)
@@ -122,7 +122,7 @@ class ChildDataConsentTest {
             tempFolder.newFile("no_consent.preferences_pb")
         }
         dataStore.edit { it[encryptedKeyPref] = "not-a-real-ciphertext" }
-        val store = SettingsDataStore(dataStore)
+        val store = SettingsDataStore(dataStore, apiKeyUsable = { true })
         val settings = store.settingsFlow.first()
         assertTrue(settings.aiEnabled && settings.hasApiKey)
         assertFalse(settings.childDataAiConsent)
@@ -147,7 +147,7 @@ class ChildDataConsentTest {
             tempFolder.newFile("with_consent.preferences_pb")
         }
         dataStore.edit { it[encryptedKeyPref] = "not-a-real-ciphertext" }
-        val store = SettingsDataStore(dataStore)
+        val store = SettingsDataStore(dataStore, apiKeyUsable = { true })
         store.setChildDataAiConsent(true)
 
         val provider = GeminiProvider(context, store)
@@ -169,7 +169,7 @@ class ChildDataConsentTest {
             tempFolder.newFile("toggle.preferences_pb")
         }
         dataStore.edit { it[encryptedKeyPref] = "not-a-real-ciphertext" }
-        val store = SettingsDataStore(dataStore)
+        val store = SettingsDataStore(dataStore, apiKeyUsable = { true })
         val provider = GeminiProvider(context, store)
         val wav = writeSineWav(tempFolder.newFile("child3.wav"))
 

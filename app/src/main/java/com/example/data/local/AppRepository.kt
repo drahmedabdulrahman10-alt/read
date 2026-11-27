@@ -25,6 +25,13 @@ import com.example.domain.practice.ErrorPatternReportBuilder
 import com.example.domain.practice.PracticeGoalLogic
 import com.example.domain.reading.ENGINE_MODE_HUMAN
 import com.example.domain.reading.HUMAN_EVALUATION_LABEL_AR
+import com.example.domain.progress.BackupImportPreview
+import com.example.domain.progress.LevelControls
+import com.example.domain.progress.LevelProgressLogic
+import com.example.domain.progress.ProgressBackupLogic
+import com.example.domain.progress.ProgressBackupPayload
+import com.example.domain.progress.StoryCompletion
+import androidx.room.withTransaction
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -35,6 +42,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -86,7 +94,9 @@ class AppRepository(
     private val context: Context,
     private val db: AppDatabase,
     private val seedRepository: SeedRepository,
-    private val moshi: Moshi = Moshi.Builder().add(KotlinJsonAdapterFactory()).build()
+    private val moshi: Moshi = Moshi.Builder().add(KotlinJsonAdapterFactory()).build(),
+    /** Parent level controls (unlock-up-to-level, hidden stories); defaults to none. */
+    private val levelControlsFlow: Flow<LevelControls> = flowOf(LevelControls())
 ) {
     private val wordResultListType = Types.newParameterizedType(List::class.java, WordResult::class.java)
     private val stringListType = Types.newParameterizedType(List::class.java, String::class.java)
@@ -100,21 +110,10 @@ class AppRepository(
     fun observeProgressMap(): Flow<Map<String, TextProgressEntity>> =
         db.textProgressDao().observeAll().map { list -> list.associateBy { it.textId } }
 
-    fun observeUnlockedLevels(): Flow<Set<Int>> = observeProgressMap().map { progressMap ->
-        val levels = seedRepository.getAllTexts().map { it.level }.distinct().sorted()
-        if (levels.isEmpty()) return@map setOf(1)
-        val unlocked = mutableSetOf(levels.first())
-        for ((prevLevel, nextLevel) in levels.zipWithNext()) {
-            val prevTexts = seedRepository.getTextsForLevel(prevLevel)
-            if (unlocked.contains(prevLevel) &&
-                prevTexts.isNotEmpty() &&
-                prevTexts.all { progressMap[it.id]?.passedReading == true }
-            ) {
-                unlocked.add(nextLevel)
-            }
+    fun observeUnlockedLevels(): Flow<Set<Int>> =
+        combine(observeProgressMap(), levelControlsFlow) { progressMap, controls ->
+            LevelProgressLogic.computeUnlockedLevels(seedRepository.getAllTexts(), progressMap, controls)
         }
-        unlocked
-    }
 
     fun observeTodayMinutes(): Flow<Int> = db.dailyPracticeDao().observeLast14Days().map { list ->
         val today = todayIso()
@@ -668,6 +667,98 @@ class AppRepository(
 
     suspend fun removeWordFromBank(word: String) {
         db.wordBankDao().deleteByWord(word)
+    }
+
+    // --- Parent level management ("إدارة المستويات والقصص") ---
+
+    /**
+     * Parent marks a story as already done ("عدّاها قبل كده") or undoes their own mark.
+     * Returns false (and changes nothing) when undoing would erase a pass the child really earned.
+     */
+    suspend fun setStoryDoneByParent(textId: String, done: Boolean): Boolean {
+        val story = seedRepository.getTextById(textId) ?: return false
+        val existing = db.textProgressDao().getById(textId)
+        if (done) {
+            if (existing?.passedReading == true) return true
+            val totalRounds = PracticeGoalLogic.splitStoryIntoRounds(story).size.coerceAtLeast(1)
+            val base = existing ?: TextProgressEntity(textId = textId)
+            val rounds = (base.completedRoundsCsv.split(",").mapNotNull { it.trim().toIntOrNull() } +
+                (0 until totalRounds)).toSortedSet().joinToString(",")
+            db.textProgressDao().upsert(
+                base.copy(passedReading = true, passedByParent = true, completedRoundsCsv = rounds)
+            )
+            return true
+        }
+        if (existing == null || !existing.passedReading) return true
+        if (LevelProgressLogic.completionState(existing) != StoryCompletion.PARENT_MARKED) return false
+        db.textProgressDao().upsert(
+            existing.copy(passedReading = false, passedByParent = false, completedRoundsCsv = "")
+        )
+        return true
+    }
+
+    // --- Progress backup file ("حفظ واستعادة التقدّم") ---
+
+    private val backupAdapter by lazy { moshi.adapter(ProgressBackupPayload::class.java) }
+
+    suspend fun buildBackupPayload(controls: LevelControls, appVersion: String): ProgressBackupPayload {
+        val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+        return ProgressBackupPayload(
+            exportedAtIso = isoFormat.format(Date()),
+            appVersion = appVersion,
+            parentUnlockedUpToLevel = controls.parentUnlockedUpToLevel,
+            hiddenStoryIds = controls.hiddenStoryIds.sorted(),
+            textProgress = db.textProgressDao().getAllSnapshot(),
+            wordBank = db.wordBankDao().getAllSnapshot(),
+            dailyPractice = db.dailyPracticeDao().getAllSnapshot(),
+            readingSummaries = db.readingSessionSummaryDao().getAllSnapshot(),
+            dictationMistakes = db.dictationMistakeDao().getAllSnapshot()
+        )
+    }
+
+    fun encodeBackup(payload: ProgressBackupPayload): String = backupAdapter.indent("  ").toJson(payload)
+
+    /** Parses and validates a backup file; failure carries a calm Arabic message. */
+    fun decodeBackup(json: String): Result<ProgressBackupPayload> {
+        val payload = runCatching { backupAdapter.fromJson(json) }.getOrNull()
+        val error = ProgressBackupLogic.validate(payload)
+        return if (error != null || payload == null) {
+            Result.failure(IllegalArgumentException((error ?: ProgressBackupLogic.ValidationError.NotABackup).messageAr))
+        } else {
+            Result.success(payload)
+        }
+    }
+
+    fun previewBackup(payload: ProgressBackupPayload): BackupImportPreview = ProgressBackupLogic.preview(payload)
+
+    suspend fun writeBackupFile(controls: LevelControls, appVersion: String): File {
+        val payload = buildBackupPayload(controls, appVersion)
+        val dir = File(context.filesDir, "exports").apply { mkdirs() }
+        dir.listFiles()?.filter { it.name.startsWith("qiraa_progress_") }?.forEach { runCatching { it.delete() } }
+        val file = File(dir, "qiraa_progress_${todayIso()}.json")
+        file.writeText(encodeBackup(payload), Charsets.UTF_8)
+        return file
+    }
+
+    /** Merges a backup into the local database in one transaction; never deletes local progress. */
+    suspend fun importBackup(payload: ProgressBackupPayload) {
+        db.withTransaction {
+            val merged = ProgressBackupLogic.merge(
+                localProgress = db.textProgressDao().getAllSnapshot(),
+                localWordBank = db.wordBankDao().getAllSnapshot(),
+                localDaily = db.dailyPracticeDao().getAllSnapshot(),
+                localSummaries = db.readingSessionSummaryDao().getAllSnapshot(),
+                localMistakes = db.dictationMistakeDao().getAllSnapshot(),
+                imported = payload
+            )
+            merged.textProgress.forEach { db.textProgressDao().upsert(it) }
+            merged.wordBank.forEach { db.wordBankDao().upsert(it) }
+            merged.dailyPractice.forEach { db.dailyPracticeDao().upsert(it) }
+            merged.newReadingSummaries.forEach { db.readingSessionSummaryDao().insert(it) }
+            merged.newDictationMistakes.forEach { db.dictationMistakeDao().insert(it) }
+        }
     }
 
     suspend fun resetAllProgress() {
