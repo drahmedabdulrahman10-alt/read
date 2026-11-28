@@ -400,7 +400,14 @@
       "cover": "cover.webp"
     },
     "level5_hydration_body": {
-      "sentences": {},
+      "sentences": {
+        "0": "s0.m4a",
+        "1": "s1.m4a",
+        "2": "s2.m4a",
+        "3": "s3.m4a",
+        "4": "s4.m4a",
+        "5": "s5.m4a"
+      },
       "dictation": {
         "0": "d0.m4a",
         "1": "d1.m4a",

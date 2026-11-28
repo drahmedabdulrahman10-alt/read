@@ -434,15 +434,15 @@
     "dictationSentences": [
       {
         "text": "أَصْلَحَ عُمَرُ الشَّاشَةَ بِمَهَارَةٍ وَصَبْرٍ.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "ابْتَسَمَ الجَدُّ حِينَ أَضَاءَ الجِهَازُ.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "الأَجْهِزَةُ الإِلِكْتْرُونِيَّةُ تَحْتَاجُ إِلَى عِنَايَةٍ.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },
@@ -816,15 +816,15 @@
     "dictationSentences": [
       {
         "text": "السماء الصافية في الصحراء تكشف النجوم بوضوح.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "المسافرون يستعدون لتقلبات الطقس قبل الرحلة.",
-        "reviewed": false
+        "reviewed": true
       },
       {
         "text": "يستريح القوم حول النار حتى يطلع الفجر.",
-        "reviewed": false
+        "reviewed": true
       }
     ]
   },

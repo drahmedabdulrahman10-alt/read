@@ -56,7 +56,9 @@ data class AppSettings(
     /** Parent choice: levels 1..N are open in addition to the levels the child earned. */
     val parentUnlockedUpToLevel: Int = 1,
     /** Stories the parent hid from the child's home screen. */
-    val hiddenStoryIds: Set<String> = emptySet()
+    val hiddenStoryIds: Set<String> = emptySet(),
+    /** Highlights the active sentence and dims the rest in the READ step. Default: on. */
+    val readingRulerEnabled: Boolean = true
 ) {
     /**
      * True only when AI is on, a key exists AND the parent consented to child data leaving the device.
@@ -124,6 +126,7 @@ class SettingsDataStore(
         val CHILD_DATA_AI_CONSENT_AT_MS = longPreferencesKey("child_data_ai_consent_at_ms")
         val PARENT_UNLOCKED_UP_TO_LEVEL = intPreferencesKey("parent_unlocked_up_to_level")
         val HIDDEN_STORY_IDS_CSV = stringPreferencesKey("hidden_story_ids_csv")
+        val READING_RULER_ENABLED = booleanPreferencesKey("reading_ruler_enabled")
     }
 
     private fun parseHiddenIds(csv: String?): Set<String> =
@@ -250,7 +253,8 @@ class SettingsDataStore(
                 0L
             },
             parentUnlockedUpToLevel = (prefs[Keys.PARENT_UNLOCKED_UP_TO_LEVEL] ?: 1).coerceAtLeast(1),
-            hiddenStoryIds = parseHiddenIds(prefs[Keys.HIDDEN_STORY_IDS_CSV])
+            hiddenStoryIds = parseHiddenIds(prefs[Keys.HIDDEN_STORY_IDS_CSV]),
+            readingRulerEnabled = prefs[Keys.READING_RULER_ENABLED] ?: true
         )
     }
 
@@ -392,6 +396,12 @@ class SettingsDataStore(
     suspend fun setLastReadingListenerMode(mode: ReadingListenerMode) {
         dataStore.edit { prefs ->
             prefs[Keys.LAST_READING_LISTENER_MODE] = mode.name
+        }
+    }
+
+    suspend fun setReadingRulerEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.READING_RULER_ENABLED] = enabled
         }
     }
 

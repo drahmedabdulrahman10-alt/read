@@ -113,6 +113,12 @@ class ReadingCoordinator(
                 )
             }
         }
+        if (usingWavCapture && activeWavFile == null) {
+            // The microphone could not be opened for recording (busy or unavailable):
+            // fall back to live on-device recognition instead of leaving the child waiting.
+            runCatching { Log.i(GeminiProvider.DIAG_LOG_TAG, "WAV_START_FAILED action=device_live_fallback") }
+            startDeviceOnlyCapture()
+        }
     }
 
     suspend fun stopAndTranscribe(): ReadingCaptureResult {

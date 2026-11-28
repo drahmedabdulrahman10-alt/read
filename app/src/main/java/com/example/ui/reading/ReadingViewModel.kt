@@ -171,6 +171,8 @@ data class ReadingUiState(
     // Step 5: Finish / optional comprehension questions on last round
     val humanLessonDecision: HumanLessonDecision = HumanLessonDecision.PENDING,
     val runSummaries: List<ReadingRunSummary> = emptyList(),
+    val personalBestMessageAr: String? = null,
+    val speakingComprehensionKey: String? = null,
     val selectedOptionByQ: Map<Int, Int> = emptyMap(),
     val questionSolved: Set<Int> = emptySet(),
     val wrongAnswerHint: String? = null,
@@ -209,7 +211,8 @@ class ReadingViewModel(
     private val isSpeechRecognitionAvailable: () -> Boolean = {
         DeviceListener.isRecognitionSupported(appContext)
     },
-    private val clockMs: () -> Long = { SystemClock.elapsedRealtime() }
+    private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
+    internal val captureOverrideForTest: (suspend () -> ReadingCaptureResult)? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ReadingUiState())
@@ -220,9 +223,12 @@ class ReadingViewModel(
     private val pinLockoutTracker = PinLockoutTracker(clockMs = clockMs)
     private var modelPlaybackJob: Job? = null
     private var readSentencePlaybackJob: Job? = null
+    private var comprehensionPlaybackJob: Job? = null
     private val feedbackJobs = mutableMapOf<String, Job>()
     private var hasExplicitDictationSentences: Boolean = false
     private var humanSentenceStartedAtMs: Long = System.currentTimeMillis()
+    private var hasCapturedRoundBaselineWcpm: Boolean = false
+    private var roundBaselineBestWcpm: Float? = null
 
     fun onSessionResumed(nowMs: Long = System.currentTimeMillis()) {
         practiceAccumulator.onResume(nowMs)
@@ -239,6 +245,7 @@ class ReadingViewModel(
         val state = _uiState.value
         val activeMediaOrMic = state.isPlayingModel ||
             state.isPlayingReadSentence ||
+            !state.speakingComprehensionKey.isNullOrBlank() ||
             state.isListening ||
             state.isRetryingWrongWords ||
             state.isTranscribing ||
@@ -364,10 +371,14 @@ class ReadingViewModel(
                 ),
                 humanLessonDecision = HumanLessonDecision.PENDING,
                 runSummaries = emptyList(),
+                personalBestMessageAr = null,
+                speakingComprehensionKey = null,
                 roundCompletedSaved = false,
                 showMovementBreak = false
             )
         }
+        hasCapturedRoundBaselineWcpm = false
+        roundBaselineBestWcpm = null
         humanSentenceStartedAtMs = System.currentTimeMillis()
     }
 
@@ -670,6 +681,14 @@ class ReadingViewModel(
         return metrics.accuracy to metrics.wcpm
     }
 
+    private suspend fun captureBaselineBestWcpmIfNeeded(storyId: String): Float? {
+        if (!hasCapturedRoundBaselineWcpm) {
+            roundBaselineBestWcpm = repository.observeProgressMap().first()[storyId]?.bestWcpm
+            hasCapturedRoundBaselineWcpm = true
+        }
+        return roundBaselineBestWcpm
+    }
+
     private fun completeCurrentRoundIfNeeded() {
         val state = _uiState.value
         val story = state.story ?: return
@@ -680,8 +699,19 @@ class ReadingViewModel(
         val isLastRound = round.roundIndex + 1 >= round.totalRounds
         if (state.usedHumanEvaluationInRound) {
             // On the final round of the story in human-listener mode, wait for the listener's
-            // explicit "يجتاز الدرس" or "نعيد القصة لاحقًا" decision.
-            if (isLastRound) return
+            // explicit "يجتاز الدرس" or "نعيد القصة لاحقًا" decision, while still computing personal best.
+            if (isLastRound) {
+                viewModelScope.launch {
+                    val previousBest = captureBaselineBestWcpmIfNeeded(story.id)
+                    val metrics = computeCurrentRoundHumanMetrics(_uiState.value)
+                    val pbMsg = formatPersonalBestMessageAr(
+                        currentWcpm = metrics?.second,
+                        previousBestWcpm = previousBest
+                    )
+                    _uiState.update { it.copy(personalBestMessageAr = pbMsg) }
+                }
+                return
+            }
 
             viewModelScope.launch {
                 val flaggedWords = state.sentenceAttempts
@@ -696,7 +726,12 @@ class ReadingViewModel(
                     )
                 }
 
+                val previousBest = captureBaselineBestWcpmIfNeeded(story.id)
                 val metrics = computeCurrentRoundHumanMetrics(state)
+                val pbMsg = formatPersonalBestMessageAr(
+                    currentWcpm = metrics?.second,
+                    previousBestWcpm = previousBest
+                )
                 val newTodayRounds = repository.recordHumanStoryRoundCompleted(
                     textId = story.id,
                     roundIndex = round.roundIndex,
@@ -716,6 +751,7 @@ class ReadingViewModel(
 
                 _uiState.update {
                     it.copy(
+                        personalBestMessageAr = pbMsg,
                         roundCompletedSaved = true,
                         todayRoundsAfterCompletion = newTodayRounds,
                         showMovementBreak = showBreak,
@@ -740,6 +776,15 @@ class ReadingViewModel(
                 )
             }
 
+            val previousBest = captureBaselineBestWcpmIfNeeded(story.id)
+            val curState = _uiState.value
+            val sessionWcpm = curState.runSummaries.lastOrNull()?.wcpm
+                ?: computeCurrentRoundHumanMetrics(curState)?.second
+            val pbMsg = formatPersonalBestMessageAr(
+                currentWcpm = sessionWcpm,
+                previousBestWcpm = previousBest
+            )
+
             val newTodayRounds = repository.recordStoryRoundCompleted(
                 textId = story.id,
                 roundIndex = round.roundIndex,
@@ -757,6 +802,7 @@ class ReadingViewModel(
 
             _uiState.update {
                 it.copy(
+                    personalBestMessageAr = pbMsg,
                     roundCompletedSaved = true,
                     todayRoundsAfterCompletion = newTodayRounds,
                     showMovementBreak = showBreak,
@@ -792,7 +838,12 @@ class ReadingViewModel(
                 )
             }
 
+            val previousBest = captureBaselineBestWcpmIfNeeded(story.id)
             val metrics = computeCurrentRoundHumanMetrics(state)
+            val pbMsg = formatPersonalBestMessageAr(
+                currentWcpm = metrics?.second,
+                previousBestWcpm = previousBest
+            )
             val newTodayRounds = repository.recordHumanStoryPass(
                 textId = story.id,
                 totalRounds = round.totalRounds,
@@ -815,6 +866,7 @@ class ReadingViewModel(
             _uiState.update {
                 it.copy(
                     humanLessonDecision = HumanLessonDecision.PASSED,
+                    personalBestMessageAr = pbMsg,
                     roundCompletedSaved = true,
                     todayRoundsAfterCompletion = newTodayRounds,
                     showMovementBreak = showBreak,
@@ -844,7 +896,12 @@ class ReadingViewModel(
                 )
             }
 
+            val previousBest = captureBaselineBestWcpmIfNeeded(story.id)
             val metrics = computeCurrentRoundHumanMetrics(state)
+            val pbMsg = formatPersonalBestMessageAr(
+                currentWcpm = metrics?.second,
+                previousBestWcpm = previousBest
+            )
             val newTodayRounds = repository.recordHumanStoryDeferred(
                 textId = story.id,
                 accuracy = metrics?.first,
@@ -866,6 +923,7 @@ class ReadingViewModel(
             _uiState.update {
                 it.copy(
                     humanLessonDecision = HumanLessonDecision.DEFERRED,
+                    personalBestMessageAr = pbMsg,
                     roundCompletedSaved = true,
                     todayRoundsAfterCompletion = newTodayRounds,
                     showMovementBreak = showBreak,
@@ -876,6 +934,31 @@ class ReadingViewModel(
     }
 
     // --- Step 1: Listen (only this round's sentences) ---
+    fun selectListenSentence(index: Int) {
+        val sentences = _uiState.value.roundSentences
+        if (index !in sentences.indices) return
+        onSessionUserActivity()
+        if (_uiState.value.isPlayingModel) {
+            stopPlayback()
+        }
+        _uiState.update {
+            it.copy(
+                listenSentenceIdx = index,
+                listenWordIdx = -1
+            )
+        }
+    }
+
+    fun setReadingRulerEnabled(enabled: Boolean) {
+        onSessionUserActivity()
+        _uiState.update { cur ->
+            cur.copy(settings = cur.settings.copy(readingRulerEnabled = enabled))
+        }
+        viewModelScope.launch {
+            settingsDataStore.setReadingRulerEnabled(enabled)
+        }
+    }
+
     fun toggleSlowMode() {
         val nextSlow = !_uiState.value.slowMode
         _uiState.update { it.copy(slowMode = nextSlow) }
@@ -1026,12 +1109,96 @@ class ReadingViewModel(
         }
     }
 
+    private suspend fun speakPlainTextViaTts(text: String) {
+        ttsEngine.awaitReady(timeoutMs = 2_500L)
+        val timeoutMs = (text.length * 180L).coerceIn(6_000L, 25_000L)
+        val finished = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                cont.invokeOnCancellation { ttsEngine.stop() }
+                val rate = if (_uiState.value.slowMode) 0.72f else 1.0f
+                ttsEngine.speakSentence(
+                    sentence = text,
+                    speechRate = rate,
+                    onDone = { if (cont.isActive) cont.resume(true) }
+                )
+            }
+        }
+        if (finished == null) {
+            ttsEngine.stop()
+        }
+    }
+
     private fun stopModelPlaybackOnly() {
         modelPlaybackJob?.cancel()
         modelPlaybackJob = null
         readSentencePlaybackJob?.cancel()
         readSentencePlaybackJob = null
-        _uiState.update { it.copy(isPlayingModel = false, isPlayingReadSentence = false, listenWordIdx = -1) }
+        comprehensionPlaybackJob?.cancel()
+        comprehensionPlaybackJob = null
+        _uiState.update {
+            it.copy(
+                isPlayingModel = false,
+                isPlayingReadSentence = false,
+                speakingComprehensionKey = null,
+                listenWordIdx = -1
+            )
+        }
+    }
+
+    fun toggleSpeakComprehension(itemKey: String, text: String, slotIndex: Int) {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) return
+        onSessionUserActivity()
+        if (_uiState.value.speakingComprehensionKey == itemKey) {
+            stopPlayback()
+            return
+        }
+        stopPlayback()
+        _uiState.update { it.copy(speakingComprehensionKey = itemKey) }
+        comprehensionPlaybackJob = viewModelScope.launch {
+            try {
+                val curState = _uiState.value
+                val settings = curState.settings
+                val storyId = curState.story?.id ?: textId
+                // Content text only (no child data): Gemini TTS when AI is on and has a usable key.
+                val aiAllowed = settings.aiEnabled && settings.hasApiKey
+                var playedGemini = false
+                if (aiAllowed) {
+                    val ttsRes = aiProvider.generateTtsAudio(
+                        textId = "${storyId}_comp",
+                        sentenceIndex = slotIndex,
+                        text = cleanText,
+                        modelId = settings.modelsConfig.ttsModel,
+                        voiceName = settings.modelsConfig.ttsVoice
+                    )
+                    ensureActive()
+                    val wavFile = ttsRes.getOrNull()
+                    if (wavFile != null && wavFile.exists()) {
+                        val speed = if (_uiState.value.slowMode) GEMINI_SLOW_SPEED else 1.0f
+                        playedGemini = awaitAudioPlayback { onCompletion, onError ->
+                            audioPlayer.play(
+                                file = wavFile,
+                                speed = speed,
+                                onCompletion = onCompletion,
+                                onError = onError
+                            )
+                        }.isSuccess
+                    }
+                }
+                ensureActive()
+                if (!playedGemini) {
+                    speakPlainTextViaTts(cleanText)
+                }
+            } finally {
+                _uiState.update { cur ->
+                    if (cur.speakingComprehensionKey == itemKey) {
+                        cur.copy(speakingComprehensionKey = null)
+                    } else {
+                        cur
+                    }
+                }
+            }
+        }
     }
 
     fun stopPlayback() {
@@ -1464,7 +1631,12 @@ class ReadingViewModel(
         }
 
         viewModelScope.launch {
-            val rawCapture = readingCoordinator.stopAndTranscribe()
+            val rawCapture = if (captureOverrideForTest != null) {
+                readingCoordinator.cancelCapture()
+                captureOverrideForTest.invoke()
+            } else {
+                readingCoordinator.stopAndTranscribe()
+            }
             val capture = applyDevicePartialFallbackIfNeeded(rawCapture, lastPartial)
             if (!hasHeardAnySpeech(capture)) {
                 handleEmptySpeechOrLogDiagnostic(story.id, sentence.id, sentence.text, capture)
@@ -1505,8 +1677,7 @@ class ReadingViewModel(
                 engineNote = capture.engineNote
             )
 
-            val settings = _uiState.value.settings
-            val aiReady = settings.aiEnabled && settings.hasApiKey
+            feedbackJobs.remove(sentence.id)?.cancel()
             val verbatim = capture.geminiTranscript?.takeIf { it.isNotBlank() }
                 ?: capture.primaryTranscript
 
@@ -1518,8 +1689,9 @@ class ReadingViewModel(
                 words = aligned.wordResults,
                 extraWords = aligned.extraWords,
                 durationMs = capture.durationMs,
-                isLoadingAiFeedback = aiReady,
-                aiFeedback = null
+                isLoadingAiFeedback = false,
+                aiFeedback = null,
+                aiFeedbackError = null
             )
 
             val updatedAttempts = _uiState.value.sentenceAttempts
@@ -1533,17 +1705,23 @@ class ReadingViewModel(
                 val allWords = updatedAttempts.flatMap { it.words }
                 val totalMs = updatedAttempts.sumOf { it.durationMs }.coerceAtLeast(1000L)
                 val metrics = computeReadingMetrics(allWords, totalMs)
+                val previousBest = captureBaselineBestWcpmIfNeeded(story.id)
                 repository.recordReadingSessionSummary(
                     textId = story.id,
                     readingNumber = 1,
                     accuracy = metrics.accuracy,
                     wcpm = metrics.wcpm
                 )
+                val pbMsg = formatPersonalBestMessageAr(
+                    currentWcpm = metrics.wcpm,
+                    previousBestWcpm = previousBest
+                )
                 _uiState.update {
                     it.copy(
                         isTranscribing = false,
                         sentenceAttempts = updatedAttempts,
                         runSummaries = listOf(ReadingRunSummary(1, metrics.accuracy, metrics.wcpm)),
+                        personalBestMessageAr = pbMsg,
                         livePartialText = ""
                     )
                 }
@@ -1555,17 +1733,6 @@ class ReadingViewModel(
                         livePartialText = ""
                     )
                 }
-            }
-
-            if (aiReady) {
-                fetchSentenceAiFeedbackAsync(
-                    attemptId = attemptId,
-                    sentenceId = sentence.id,
-                    expectedSentence = sentence.text,
-                    verbatimTranscript = verbatim,
-                    wordResults = aligned.wordResults,
-                    modelId = settings.modelsConfig.coachModel
-                )
             }
         }
     }
@@ -1647,11 +1814,15 @@ class ReadingViewModel(
         }
     }
 
-    fun retrySentenceAiFeedback(sentenceId: String) {
+    fun requestSentenceTeacherNote(
+        sentenceId: String = _uiState.value.roundSentences.getOrNull(_uiState.value.readSentenceIdx)?.id.orEmpty()
+    ) {
+        onSessionUserActivity()
         val state = _uiState.value
         val settings = state.settings
         if (!settings.aiEnabled || !settings.hasApiKey) return
         val rec = state.sentenceAttempts.firstOrNull { it.sentenceId == sentenceId } ?: return
+        if (rec.isHumanGraded || rec.isLoadingAiFeedback) return
         _uiState.update { cur ->
             cur.copy(
                 sentenceAttempts = cur.sentenceAttempts.map { item ->
@@ -1669,6 +1840,10 @@ class ReadingViewModel(
             wordResults = rec.words,
             modelId = settings.modelsConfig.coachModel
         )
+    }
+
+    fun retrySentenceAiFeedback(sentenceId: String) {
+        requestSentenceTeacherNote(sentenceId)
     }
 
     fun advanceFromCurrentReadSentence() {
@@ -1749,7 +1924,12 @@ class ReadingViewModel(
                 val allWords = newAttempts.flatMap { it.words }
                 val totalMs = newAttempts.sumOf { it.durationMs }.coerceAtLeast(1000L)
                 val metrics = computeReadingMetrics(allWords, totalMs)
+                val previousBest = captureBaselineBestWcpmIfNeeded(story.id)
                 repository.recordReadingSessionSummary(story.id, 1, metrics.accuracy, metrics.wcpm)
+                val pbMsg = formatPersonalBestMessageAr(
+                    currentWcpm = metrics.wcpm,
+                    previousBestWcpm = previousBest
+                )
                 _uiState.update { state ->
                     val updatedSummaries = if (state.runSummaries.any { it.readingNumber == 1 }) {
                         state.runSummaries.map {
@@ -1758,7 +1938,10 @@ class ReadingViewModel(
                     } else {
                         listOf(ReadingRunSummary(1, metrics.accuracy, metrics.wcpm)) + state.runSummaries
                     }
-                    state.copy(runSummaries = updatedSummaries)
+                    state.copy(
+                        runSummaries = updatedSummaries,
+                        personalBestMessageAr = pbMsg
+                    )
                 }
             }
         }
@@ -1809,7 +1992,12 @@ class ReadingViewModel(
             )
         }
         viewModelScope.launch {
-            val rawCapture = readingCoordinator.stopAndTranscribe()
+            val rawCapture = if (captureOverrideForTest != null) {
+                readingCoordinator.cancelCapture()
+                captureOverrideForTest.invoke()
+            } else {
+                readingCoordinator.stopAndTranscribe()
+            }
             val capture = applyDevicePartialFallbackIfNeeded(rawCapture, lastPartial)
             if (!hasHeardAnySpeech(capture)) {
                 handleEmptySpeechOrLogDiagnostic(story.id, "retry_wrong_words", expectedJoined, capture)

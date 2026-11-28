@@ -10,3 +10,4 @@ gate.log
 debug.keystore
 tools/studio_raw/
 .kotlin/
+tools/__pycache__/

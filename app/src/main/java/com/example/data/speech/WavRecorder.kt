@@ -17,11 +17,27 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+/** Keeps the failure path testable without relying on native microphone initialization. */
+internal fun startInitializedRecorder(state: Int, start: () -> Unit, release: () -> Unit): Boolean {
+    if (state != AudioRecord.STATE_INITIALIZED) {
+        runCatching { release() }
+        return false
+    }
+    return try {
+        start()
+        true
+    } catch (_: Exception) {
+        runCatching { release() }
+        false
+    }
+}
+
 class WavRecorder(private val context: Context) {
 
     private var audioRecord: AudioRecord? = null
     private var recordingJob: Job? = null
     private var outputFile: File? = null
+    @Volatile
     private var isRecording = false
 
     @SuppressLint("MissingPermission")
@@ -29,12 +45,11 @@ class WavRecorder(private val context: Context) {
         filePrefix: String = "attempt",
         onReady: () -> Unit = {},
         onRmsLevel: (Float) -> Unit = {}
-    ): File {
+    ): File? {
         stopInternal()
 
         val dir = File(context.filesDir, "recordings").apply { mkdirs() }
         val file = File(dir, "${filePrefix}_${System.currentTimeMillis()}.wav")
-        outputFile = file
 
         val minBuffer = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
@@ -42,16 +57,23 @@ class WavRecorder(private val context: Context) {
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
 
-        val recorder = AudioRecord(
-            MediaRecorder.AudioSource.MIC,
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuffer * 2
-        )
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuffer * 2
+            )
+        } catch (_: Exception) {
+            return null
+        }
+        if (!startInitializedRecorder(recorder.state, recorder::startRecording, recorder::release)) {
+            return null
+        }
         audioRecord = recorder
+        outputFile = file
         isRecording = true
-        recorder.startRecording()
 
         recordingJob = CoroutineScope(Dispatchers.IO).launch {
             var notifiedReady = false
@@ -72,7 +94,7 @@ class WavRecorder(private val context: Context) {
                 }
                 fos.flush()
             }
-            patchWavHeader(file)
+            if (isActive) patchWavHeader(file)
         }
 
         return file
@@ -102,18 +124,17 @@ class WavRecorder(private val context: Context) {
                 if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                     rec.stop()
                 }
-                rec.release()
             }
         } catch (_: Exception) {
-        } finally {
-            audioRecord = null
         }
 
         recordingJob?.join()
+        runCatching { audioRecord?.release() }
+        audioRecord = null
         recordingJob = null
         val file = outputFile
+        outputFile = null
         if (file != null && file.exists()) {
-            patchWavHeader(file)
             file
         } else {
             null
@@ -121,29 +142,35 @@ class WavRecorder(private val context: Context) {
     }
 
     fun cancelRecording() {
-        isRecording = false
-        try {
-            audioRecord?.stop()
-            audioRecord?.release()
-        } catch (_: Exception) {
-        }
-        audioRecord = null
-        recordingJob?.cancel()
-        recordingJob = null
-        outputFile?.delete()
-        outputFile = null
+        stopInternal()
     }
 
     private fun stopInternal() {
         isRecording = false
-        try {
-            audioRecord?.stop()
-            audioRecord?.release()
-        } catch (_: Exception) {
-        }
+        val recorder = audioRecord
+        val job = recordingJob
+        val file = outputFile
         audioRecord = null
-        recordingJob?.cancel()
         recordingJob = null
+        outputFile = null
+
+        // Completion runs only after all IO/header work has ended, even if cancellation
+        // happens before launch starts. Never block the main thread waiting for callbacks.
+        job?.cancel()
+        runCatching {
+            if (recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                recorder.stop()
+            }
+        }
+        if (job != null) {
+            job.invokeOnCompletion {
+                runCatching { recorder?.release() }
+                file?.delete()
+            }
+        } else {
+            runCatching { recorder?.release() }
+            file?.delete()
+        }
     }
 
     companion object {

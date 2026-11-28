@@ -227,20 +227,22 @@ class AppRepository(
     ): Int {
         if (count <= 0) return getTodayRoundsSnapshot()
         return practiceWriteMutex.withLock {
-            val targetDate = dateIsoOverride ?: todayIso()
-            val existing = db.dailyPracticeDao().getByDate(targetDate)
-            val newRounds = (existing?.roundsCompleted ?: 0) + count
-            db.dailyPracticeDao().upsert(
-                DailyPracticeEntity(
-                    dateIso = targetDate,
-                    secondsPractised = existing?.secondsPractised ?: 0,
-                    readingSeconds = existing?.readingSeconds ?: 0,
-                    dictationSeconds = existing?.dictationSeconds ?: 0,
-                    lastUpdatedMillis = System.currentTimeMillis(),
-                    roundsCompleted = newRounds
+            db.withTransaction {
+                val targetDate = dateIsoOverride ?: todayIso()
+                val existing = db.dailyPracticeDao().getByDate(targetDate)
+                val newRounds = (existing?.roundsCompleted ?: 0) + count
+                db.dailyPracticeDao().upsert(
+                    DailyPracticeEntity(
+                        dateIso = targetDate,
+                        secondsPractised = existing?.secondsPractised ?: 0,
+                        readingSeconds = existing?.readingSeconds ?: 0,
+                        dictationSeconds = existing?.dictationSeconds ?: 0,
+                        lastUpdatedMillis = System.currentTimeMillis(),
+                        roundsCompleted = newRounds
+                    )
                 )
-            )
-            newRounds
+                newRounds
+            }
         }
     }
 
@@ -250,19 +252,21 @@ class AppRepository(
         totalRounds: Int,
         dateIsoOverride: String? = null
     ): Int {
-        val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
-        val completedSet = existing.completedRoundsCsv
-            .split(",")
-            .mapNotNull { it.trim().toIntOrNull() }
-            .toMutableSet()
-        completedSet.add(roundIndex)
-        val allRoundsDone = totalRounds > 0 && (0 until totalRounds).all { it in completedSet }
-        db.textProgressDao().upsert(
-            existing.copy(
-                completedRoundsCsv = completedSet.sorted().joinToString(","),
-                passedReading = existing.passedReading || allRoundsDone
+        db.withTransaction {
+            val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
+            val completedSet = existing.completedRoundsCsv
+                .split(",")
+                .mapNotNull { it.trim().toIntOrNull() }
+                .toMutableSet()
+            completedSet.add(roundIndex)
+            val allRoundsDone = totalRounds > 0 && (0 until totalRounds).all { it in completedSet }
+            db.textProgressDao().upsert(
+                existing.copy(
+                    completedRoundsCsv = completedSet.sorted().joinToString(","),
+                    passedReading = existing.passedReading || allRoundsDone
+                )
             )
-        )
+        }
         return incrementDailyRounds(count = 1, dateIsoOverride = dateIsoOverride)
     }
 
@@ -278,32 +282,34 @@ class AppRepository(
         wcpm: Float? = null,
         dateIsoOverride: String? = null
     ): Int {
-        val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
-        val completedSet = existing.completedRoundsCsv
-            .split(",")
-            .mapNotNull { it.trim().toIntOrNull() }
-            .toMutableSet()
-        completedSet.add(roundIndex)
-        val updatedBestAcc = if (accuracy != null) maxOf(existing.bestAccuracy, accuracy) else existing.bestAccuracy
-        val updatedBestWcpm = if (wcpm != null) maxOf(existing.bestWcpm, wcpm) else existing.bestWcpm
-        db.textProgressDao().upsert(
-            existing.copy(
-                bestAccuracy = updatedBestAcc,
-                bestWcpm = updatedBestWcpm,
-                completedRoundsCsv = completedSet.sorted().joinToString(",")
-            )
-        )
-        if (accuracy != null) {
-            db.readingSessionSummaryDao().insert(
-                ReadingSessionSummaryEntity(
-                    timestamp = System.currentTimeMillis(),
-                    textId = textId,
-                    readingNumber = roundIndex + 1,
-                    accuracy = accuracy,
-                    wcpm = wcpm ?: 0f,
-                    isHumanGraded = true
+        db.withTransaction {
+            val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
+            val completedSet = existing.completedRoundsCsv
+                .split(",")
+                .mapNotNull { it.trim().toIntOrNull() }
+                .toMutableSet()
+            completedSet.add(roundIndex)
+            val updatedBestAcc = if (accuracy != null) maxOf(existing.bestAccuracy, accuracy) else existing.bestAccuracy
+            val updatedBestWcpm = if (wcpm != null) maxOf(existing.bestWcpm, wcpm) else existing.bestWcpm
+            db.textProgressDao().upsert(
+                existing.copy(
+                    bestAccuracy = updatedBestAcc,
+                    bestWcpm = updatedBestWcpm,
+                    completedRoundsCsv = completedSet.sorted().joinToString(",")
                 )
             )
+            if (accuracy != null) {
+                db.readingSessionSummaryDao().insert(
+                    ReadingSessionSummaryEntity(
+                        timestamp = System.currentTimeMillis(),
+                        textId = textId,
+                        readingNumber = roundIndex + 1,
+                        accuracy = accuracy,
+                        wcpm = wcpm ?: 0f,
+                        isHumanGraded = true
+                    )
+                )
+            }
         }
         return incrementDailyRounds(count = 1, dateIsoOverride = dateIsoOverride)
     }
@@ -320,33 +326,35 @@ class AppRepository(
         incrementRound: Boolean = true,
         dateIsoOverride: String? = null
     ): Int {
-        val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
-        val completedSet = existing.completedRoundsCsv
-            .split(",")
-            .mapNotNull { it.trim().toIntOrNull() }
-            .toMutableSet()
-        for (i in 0 until totalRounds.coerceAtLeast(1)) {
-            completedSet.add(i)
+        db.withTransaction {
+            val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
+            val completedSet = existing.completedRoundsCsv
+                .split(",")
+                .mapNotNull { it.trim().toIntOrNull() }
+                .toMutableSet()
+            for (i in 0 until totalRounds.coerceAtLeast(1)) {
+                completedSet.add(i)
+            }
+            db.textProgressDao().upsert(
+                existing.copy(
+                    passedReading = true,
+                    passedByHuman = true,
+                    bestAccuracy = maxOf(existing.bestAccuracy, accuracy.coerceIn(0f, 1f)),
+                    bestWcpm = maxOf(existing.bestWcpm, wcpm.coerceAtLeast(0f)),
+                    completedRoundsCsv = completedSet.sorted().joinToString(",")
+                )
+            )
+            db.readingSessionSummaryDao().insert(
+                ReadingSessionSummaryEntity(
+                    timestamp = System.currentTimeMillis(),
+                    textId = textId,
+                    readingNumber = totalRounds.coerceAtLeast(1),
+                    accuracy = accuracy.coerceIn(0f, 1f),
+                    wcpm = wcpm.coerceAtLeast(0f),
+                    isHumanGraded = true
+                )
+            )
         }
-        db.textProgressDao().upsert(
-            existing.copy(
-                passedReading = true,
-                passedByHuman = true,
-                bestAccuracy = maxOf(existing.bestAccuracy, accuracy.coerceIn(0f, 1f)),
-                bestWcpm = maxOf(existing.bestWcpm, wcpm.coerceAtLeast(0f)),
-                completedRoundsCsv = completedSet.sorted().joinToString(",")
-            )
-        )
-        db.readingSessionSummaryDao().insert(
-            ReadingSessionSummaryEntity(
-                timestamp = System.currentTimeMillis(),
-                textId = textId,
-                readingNumber = totalRounds.coerceAtLeast(1),
-                accuracy = accuracy.coerceIn(0f, 1f),
-                wcpm = wcpm.coerceAtLeast(0f),
-                isHumanGraded = true
-            )
-        )
         return if (incrementRound) {
             incrementDailyRounds(count = 1, dateIsoOverride = dateIsoOverride)
         } else {
@@ -425,24 +433,26 @@ class AppRepository(
     ) {
         if (seconds <= 0) return
         practiceWriteMutex.withLock {
-            val targetDate = dateIsoOverride ?: todayIso()
-            val existing = db.dailyPracticeDao().getByDate(targetDate)
-            val baseTotal = existing?.let { PracticeGoalLogic.effectiveSecondsForEntity(it) } ?: 0
-            val newTotal = baseTotal + seconds
-            val newReading = (existing?.readingSeconds ?: 0) +
-                if (sessionType == PracticeSessionType.READING) seconds else 0
-            val newDictation = (existing?.dictationSeconds ?: 0) +
-                if (sessionType == PracticeSessionType.DICTATION) seconds else 0
-            db.dailyPracticeDao().upsert(
-                DailyPracticeEntity(
-                    dateIso = targetDate,
-                    secondsPractised = newTotal,
-                    readingSeconds = newReading,
-                    dictationSeconds = newDictation,
-                    lastUpdatedMillis = System.currentTimeMillis(),
-                    roundsCompleted = existing?.roundsCompleted ?: 0
+            db.withTransaction {
+                val targetDate = dateIsoOverride ?: todayIso()
+                val existing = db.dailyPracticeDao().getByDate(targetDate)
+                val baseTotal = existing?.let { PracticeGoalLogic.effectiveSecondsForEntity(it) } ?: 0
+                val newTotal = baseTotal + seconds
+                val newReading = (existing?.readingSeconds ?: 0) +
+                    if (sessionType == PracticeSessionType.READING) seconds else 0
+                val newDictation = (existing?.dictationSeconds ?: 0) +
+                    if (sessionType == PracticeSessionType.DICTATION) seconds else 0
+                db.dailyPracticeDao().upsert(
+                    DailyPracticeEntity(
+                        dateIso = targetDate,
+                        secondsPractised = newTotal,
+                        readingSeconds = newReading,
+                        dictationSeconds = newDictation,
+                        lastUpdatedMillis = System.currentTimeMillis(),
+                        roundsCompleted = existing?.roundsCompleted ?: 0
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -521,36 +531,40 @@ class AppRepository(
         updatedWords: List<WordResult>,
         overriddenWord: String
     ) {
-        val existing = db.readingAttemptLogDao().getById(attemptId) ?: return
-        val wordAdapter = moshi.adapter<List<WordResult>>(wordResultListType)
-        val strAdapter = moshi.adapter<List<String>>(stringListType)
-        val currentOverridden = runCatching {
-            strAdapter.fromJson(existing.overriddenWordsJson).orEmpty()
-        }.getOrDefault(emptyList()).toMutableList()
-        if (overriddenWord.isNotBlank()) {
-            currentOverridden.add(overriddenWord)
+        db.withTransaction {
+            val existing = db.readingAttemptLogDao().getById(attemptId) ?: return@withTransaction
+            val wordAdapter = moshi.adapter<List<WordResult>>(wordResultListType)
+            val strAdapter = moshi.adapter<List<String>>(stringListType)
+            val currentOverridden = runCatching {
+                strAdapter.fromJson(existing.overriddenWordsJson).orEmpty()
+            }.getOrDefault(emptyList()).toMutableList()
+            if (overriddenWord.isNotBlank()) {
+                currentOverridden.add(overriddenWord)
+            }
+            db.readingAttemptLogDao().updateOverride(
+                id = attemptId,
+                perWordResultJson = wordAdapter.toJson(updatedWords),
+                overriddenCount = currentOverridden.size,
+                overriddenWordsJson = strAdapter.toJson(currentOverridden)
+            )
         }
-        db.readingAttemptLogDao().updateOverride(
-            id = attemptId,
-            perWordResultJson = wordAdapter.toJson(updatedWords),
-            overriddenCount = currentOverridden.size,
-            overriddenWordsJson = strAdapter.toJson(currentOverridden)
-        )
     }
 
     suspend fun appendAttemptEngineNote(
         attemptId: Long,
         extraNote: String
     ) {
-        val clean = extraNote.trim()
-        if (attemptId <= 0L || clean.isEmpty()) return
-        val existing = db.readingAttemptLogDao().getById(attemptId) ?: return
-        val combined = if (existing.engineNote.isNullOrBlank()) {
-            clean
-        } else {
-            "${existing.engineNote} | $clean"
+        db.withTransaction {
+            val clean = extraNote.trim()
+            if (attemptId <= 0L || clean.isEmpty()) return@withTransaction
+            val existing = db.readingAttemptLogDao().getById(attemptId) ?: return@withTransaction
+            val combined = if (existing.engineNote.isNullOrBlank()) {
+                clean
+            } else {
+                "${existing.engineNote} | $clean"
+            }
+            db.readingAttemptLogDao().updateEngineNote(attemptId, combined)
         }
-        db.readingAttemptLogDao().updateEngineNote(attemptId, combined)
     }
 
     suspend fun recordReadingSessionSummary(
@@ -560,55 +574,61 @@ class AppRepository(
         wcpm: Float,
         isHumanGraded: Boolean = false
     ) {
-        db.readingSessionSummaryDao().insert(
-            ReadingSessionSummaryEntity(
-                timestamp = System.currentTimeMillis(),
-                textId = textId,
-                readingNumber = readingNumber,
-                accuracy = accuracy,
-                wcpm = wcpm,
-                isHumanGraded = isHumanGraded
+        db.withTransaction {
+            db.readingSessionSummaryDao().insert(
+                ReadingSessionSummaryEntity(
+                    timestamp = System.currentTimeMillis(),
+                    textId = textId,
+                    readingNumber = readingNumber,
+                    accuracy = accuracy,
+                    wcpm = wcpm,
+                    isHumanGraded = isHumanGraded
+                )
             )
-        )
-        val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
-        val bestAcc = maxOf(existing.bestAccuracy, accuracy)
-        val bestWcpm = maxOf(existing.bestWcpm, wcpm)
-        val passed = existing.passedReading ||
-            (bestAcc >= MasteryConfig.PASS_ACCURACY_THRESHOLD &&
-                existing.questionsAnswered >= MasteryConfig.REQUIRED_QUESTIONS_ANSWERED)
-        db.textProgressDao().upsert(
-            existing.copy(
-                bestAccuracy = bestAcc,
-                bestWcpm = bestWcpm,
-                passedReading = passed
+            val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
+            val bestAcc = maxOf(existing.bestAccuracy, accuracy)
+            val bestWcpm = maxOf(existing.bestWcpm, wcpm)
+            val passed = existing.passedReading ||
+                (bestAcc >= MasteryConfig.PASS_ACCURACY_THRESHOLD &&
+                    existing.questionsAnswered >= MasteryConfig.REQUIRED_QUESTIONS_ANSWERED)
+            db.textProgressDao().upsert(
+                existing.copy(
+                    bestAccuracy = bestAcc,
+                    bestWcpm = bestWcpm,
+                    passedReading = passed
+                )
             )
-        )
+        }
     }
 
     suspend fun recordQuestionsAnswered(textId: String, answeredCount: Int) {
-        val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
-        val updatedCount = maxOf(existing.questionsAnswered, answeredCount)
-        val passed = existing.passedReading ||
-            (existing.bestAccuracy >= MasteryConfig.PASS_ACCURACY_THRESHOLD &&
-                updatedCount >= MasteryConfig.REQUIRED_QUESTIONS_ANSWERED)
-        db.textProgressDao().upsert(
-            existing.copy(
-                questionsAnswered = updatedCount,
-                passedReading = passed
+        db.withTransaction {
+            val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
+            val updatedCount = maxOf(existing.questionsAnswered, answeredCount)
+            val passed = existing.passedReading ||
+                (existing.bestAccuracy >= MasteryConfig.PASS_ACCURACY_THRESHOLD &&
+                    updatedCount >= MasteryConfig.REQUIRED_QUESTIONS_ANSWERED)
+            db.textProgressDao().upsert(
+                existing.copy(
+                    questionsAnswered = updatedCount,
+                    passedReading = passed
+                )
             )
-        )
+        }
     }
 
     suspend fun recordDictationModePassed(textId: String, mode: DictationMode) {
-        val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
-        val modes = existing.passedDictationModesCsv
-            .split(",")
-            .filter { it.isNotBlank() }
-            .toMutableSet()
-        modes.add(mode.name)
-        db.textProgressDao().upsert(
-            existing.copy(passedDictationModesCsv = modes.joinToString(","))
-        )
+        db.withTransaction {
+            val existing = db.textProgressDao().getById(textId) ?: TextProgressEntity(textId = textId)
+            val modes = existing.passedDictationModesCsv
+                .split(",")
+                .filter { it.isNotBlank() }
+                .toMutableSet()
+            modes.add(mode.name)
+            db.textProgressDao().upsert(
+                existing.copy(passedDictationModesCsv = modes.joinToString(","))
+            )
+        }
     }
 
     suspend fun logDictationMistake(
@@ -651,18 +671,20 @@ class AppRepository(
     ) {
         val clean = word.trim()
         if (clean.isEmpty()) return
-        val existing = db.wordBankDao().getByWord(clean)
-        val catName = category?.labelAr ?: (existing?.categoryName ?: "قراءة")
-        db.wordBankDao().upsert(
-            WordBankEntity(
-                word = clean,
-                correctForm = correctForm,
-                source = source,
-                categoryName = catName,
-                wrongCount = (existing?.wrongCount ?: 0) + 1,
-                lastSeenTimestamp = System.currentTimeMillis()
+        db.withTransaction {
+            val existing = db.wordBankDao().getByWord(clean)
+            val catName = category?.labelAr ?: (existing?.categoryName ?: "قراءة")
+            db.wordBankDao().upsert(
+                WordBankEntity(
+                    word = clean,
+                    correctForm = correctForm,
+                    source = source,
+                    categoryName = catName,
+                    wrongCount = (existing?.wrongCount ?: 0) + 1,
+                    lastSeenTimestamp = System.currentTimeMillis()
+                )
             )
-        )
+        }
     }
 
     suspend fun removeWordFromBank(word: String) {
@@ -677,24 +699,26 @@ class AppRepository(
      */
     suspend fun setStoryDoneByParent(textId: String, done: Boolean): Boolean {
         val story = seedRepository.getTextById(textId) ?: return false
-        val existing = db.textProgressDao().getById(textId)
-        if (done) {
-            if (existing?.passedReading == true) return true
-            val totalRounds = PracticeGoalLogic.splitStoryIntoRounds(story).size.coerceAtLeast(1)
-            val base = existing ?: TextProgressEntity(textId = textId)
-            val rounds = (base.completedRoundsCsv.split(",").mapNotNull { it.trim().toIntOrNull() } +
-                (0 until totalRounds)).toSortedSet().joinToString(",")
+        return db.withTransaction {
+            val existing = db.textProgressDao().getById(textId)
+            if (done) {
+                if (existing?.passedReading == true) return@withTransaction true
+                val totalRounds = PracticeGoalLogic.splitStoryIntoRounds(story).size.coerceAtLeast(1)
+                val base = existing ?: TextProgressEntity(textId = textId)
+                val rounds = (base.completedRoundsCsv.split(",").mapNotNull { it.trim().toIntOrNull() } +
+                    (0 until totalRounds)).toSortedSet().joinToString(",")
+                db.textProgressDao().upsert(
+                    base.copy(passedReading = true, passedByParent = true, completedRoundsCsv = rounds)
+                )
+                return@withTransaction true
+            }
+            if (existing == null || !existing.passedReading) return@withTransaction true
+            if (LevelProgressLogic.completionState(existing) != StoryCompletion.PARENT_MARKED) return@withTransaction false
             db.textProgressDao().upsert(
-                base.copy(passedReading = true, passedByParent = true, completedRoundsCsv = rounds)
+                existing.copy(passedReading = false, passedByParent = false, completedRoundsCsv = "")
             )
-            return true
+            return@withTransaction true
         }
-        if (existing == null || !existing.passedReading) return true
-        if (LevelProgressLogic.completionState(existing) != StoryCompletion.PARENT_MARKED) return false
-        db.textProgressDao().upsert(
-            existing.copy(passedReading = false, passedByParent = false, completedRoundsCsv = "")
-        )
-        return true
     }
 
     // --- Progress backup file ("حفظ واستعادة التقدّم") ---
