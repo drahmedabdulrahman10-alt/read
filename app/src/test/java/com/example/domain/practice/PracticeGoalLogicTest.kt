@@ -329,7 +329,7 @@ class PracticeGoalLogicTest {
     }
 
     @Test
-    fun `rounds and minutes aggregation preserves legacy rows and tracks explicit rounds`() {
+    fun `rounds aggregation preserves legacy rows and tracks explicit rounds`() {
         val rows = listOf(
             DailyPracticeEntity(
                 dateIso = "2026-11-16",
@@ -353,11 +353,6 @@ class PracticeGoalLogicTest {
                 roundsCompleted = 4
             )
         )
-
-        val mins = PracticeGoalLogic.aggregateDailyMinutes(rows)
-        assertEquals(10, mins["2026-11-16"])
-        assertEquals(9, mins["2026-11-17"])
-        assertEquals(15, mins["2026-11-18"])
 
         val rounds = PracticeGoalLogic.aggregateDailyRounds(rows)
         assertEquals(3, rounds["2026-11-16"]) // Legacy 630s / 210s -> 3 rounds

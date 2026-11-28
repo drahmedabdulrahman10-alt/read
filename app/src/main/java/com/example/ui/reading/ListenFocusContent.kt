@@ -78,7 +78,6 @@ internal fun ListenStepContent(
     StoryIllustrationCard(
         level = story.level,
         title = story.title,
-        cachedImageFile = state.illustrationFile,
         bundledCoverUri = state.bundledCoverUri
     )
 

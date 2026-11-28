@@ -8,6 +8,8 @@ import android.app.NotificationManager
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppRepository
@@ -189,9 +191,10 @@ class PracticeDatabaseMigrationAndRepoTest {
         assertEquals(0, initial.reminderMinute)
 
         // Legacy minutes goal migrates to nearest rounds option
-        store.setDailyGoalMinutes(15)
+        val legacyMinutesKey = intPreferencesKey("daily_goal_minutes")
+        testDataStore.edit { it[legacyMinutesKey] = 15 }
         assertEquals(4, store.settingsFlow.first().dailyGoalRounds)
-        store.setDailyGoalMinutes(5)
+        testDataStore.edit { it[legacyMinutesKey] = 5 }
         assertEquals(2, store.settingsFlow.first().dailyGoalRounds)
 
         // Explicit rounds + parent settings + human listener mode preferences

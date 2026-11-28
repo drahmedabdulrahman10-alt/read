@@ -162,22 +162,6 @@ object PracticeGoalLogic {
         return if (sec >= 180) (sec / 210).coerceAtLeast(1) else 0
     }
 
-    fun secondsToWholeMinutes(totalSeconds: Int): Int {
-        return totalSeconds.coerceAtLeast(0) / 60
-    }
-
-    fun aggregateDailyMinutes(
-        entities: List<DailyPracticeEntity>
-    ): Map<String, Int> {
-        if (entities.isEmpty()) return emptyMap()
-        val secondsByDate = mutableMapOf<String, Int>()
-        for (entity in entities) {
-            val seconds = effectiveSecondsForEntity(entity)
-            secondsByDate[entity.dateIso] = (secondsByDate[entity.dateIso] ?: 0) + seconds
-        }
-        return secondsByDate.mapValues { (_, totalSec) -> secondsToWholeMinutes(totalSec) }
-    }
-
     fun aggregateDailyRounds(
         entities: List<DailyPracticeEntity>
     ): Map<String, Int> {
@@ -333,21 +317,6 @@ object PracticeGoalLogic {
     }
 
     /**
-     * Backwards-compatible alias delegating to the forgiving streak logic.
-     */
-    fun calculatePracticeStreak(
-        todayIso: String,
-        minutesByDate: Map<String, Int>,
-        goalMinutes: Int,
-        practiceDays: Set<PracticeDay>
-    ): Int = calculateForgivingPracticeStreak(
-        todayIso = todayIso,
-        valueByDate = minutesByDate,
-        goalValue = goalMinutes,
-        practiceDays = practiceDays
-    )
-
-    /**
      * Pure predicate deciding whether today's reminder notification should be shown right now.
      */
     fun shouldNotifyToday(
@@ -376,21 +345,6 @@ object PracticeGoalLogic {
             else -> "$remaining جولة"
         }
         return "حان وقت القراءة! بقيت لك $phrase اليوم"
-    }
-
-    fun formatRemainingMinutesNotificationText(
-        todayMinutes: Int,
-        dailyGoalMinutes: Int
-    ): String {
-        val remaining = (dailyGoalMinutes.coerceAtLeast(1) - todayMinutes.coerceAtLeast(0))
-            .coerceAtLeast(1)
-        val phrase = when {
-            remaining == 1 -> "دقيقة واحدة"
-            remaining == 2 -> "دقيقتان"
-            remaining in 3..10 -> "$remaining دقائق"
-            else -> "$remaining دقيقة"
-        }
-        return "حان وقت القراءة! بقي لك $phrase اليوم"
     }
 
     fun computeNextReminderTriggerMillis(

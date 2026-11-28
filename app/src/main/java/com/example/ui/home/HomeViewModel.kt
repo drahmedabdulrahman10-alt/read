@@ -8,7 +8,6 @@ import com.example.data.local.AppRepository
 import com.example.data.local.db.TextProgressEntity
 import com.example.data.local.prefs.SettingsDataStore
 import com.example.domain.model.DictationMode
-import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.MasteryConfig
 import com.example.domain.model.PracticeDay
 import com.example.domain.model.StoryText
@@ -29,8 +28,7 @@ data class HomeUiState(
     val dailyGoalRounds: Int = MasteryConfig.DAILY_GOAL_ROUNDS_DEFAULT,
     val totalRoundsBank: Int = 0,
     val weeklyPracticedDays: Int = 0,
-    val weeklyTargetDays: Int = PracticeDay.ALL_DAYS.size,
-    val imageModel: String = GeminiModelsConfig().imageModel
+    val weeklyTargetDays: Int = PracticeDay.ALL_DAYS.size
 )
 
 class HomeViewModel(
@@ -77,8 +75,7 @@ class HomeViewModel(
             dailyGoalRounds = settings.dailyGoalRounds,
             totalRoundsBank = totalRoundsBank,
             weeklyPracticedDays = weeklyProgress.practicedDays,
-            weeklyTargetDays = weeklyProgress.targetDays,
-            imageModel = settings.modelsConfig.imageModel
+            weeklyTargetDays = weeklyProgress.targetDays
         )
     }.stateIn(
         scope = viewModelScope,

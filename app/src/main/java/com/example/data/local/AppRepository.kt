@@ -115,13 +115,6 @@ class AppRepository(
             LevelProgressLogic.computeUnlockedLevels(seedRepository.getAllTexts(), progressMap, controls)
         }
 
-    fun observeTodayMinutes(): Flow<Int> = db.dailyPracticeDao().observeLast14Days().map { list ->
-        val today = todayIso()
-        val entity = list.firstOrNull { it.dateIso == today }
-        val seconds = entity?.let { PracticeGoalLogic.effectiveSecondsForEntity(it) } ?: 0
-        PracticeGoalLogic.secondsToWholeMinutes(seconds)
-    }
-
     fun observeTodayRounds(): Flow<Int> = db.dailyPracticeDao().observeLast14Days().map { list ->
         val today = todayIso()
         val entity = list.firstOrNull { it.dateIso == today }
@@ -133,11 +126,6 @@ class AppRepository(
         val entity = list.firstOrNull { it.dateIso == today }
         entity?.let { PracticeGoalLogic.effectiveSecondsForEntity(it) } ?: 0
     }
-
-    fun observeDailyMinutesMap(): Flow<Map<String, Int>> =
-        db.dailyPracticeDao().observeAll().map { rows ->
-            PracticeGoalLogic.aggregateDailyMinutes(rows)
-        }
 
     fun observeDailyRoundsMap(): Flow<Map<String, Int>> =
         db.dailyPracticeDao().observeAll().map { rows ->
@@ -204,13 +192,6 @@ class AppRepository(
             readingLogs = readingLogs,
             dictationMistakes = dictationMistakes,
             decodeWordResults = ::decodeWordResults
-        )
-    }
-
-    suspend fun getTodayMinutesSnapshot(): Int {
-        val existing = db.dailyPracticeDao().getByDate(todayIso()) ?: return 0
-        return PracticeGoalLogic.secondsToWholeMinutes(
-            PracticeGoalLogic.effectiveSecondsForEntity(existing)
         )
     }
 

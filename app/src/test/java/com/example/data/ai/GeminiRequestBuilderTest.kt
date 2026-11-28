@@ -29,16 +29,8 @@ class GeminiRequestBuilderTest {
     @Test
     fun `urls never embed key query parameter and requests use x-goog-api-key header`() {
         val genUrl = GeminiRequestBuilder.generateContentUrl("gemini-4-hydrogen")
-        val imgUrl = GeminiRequestBuilder.imagenPredictUrl("imagen-3.0-generate-002")
-        val getUrl = GeminiRequestBuilder.modelGetUrl("models/gemini-nano-banana-2.1")
 
         assertFalse(genUrl.contains("key="))
-        assertFalse(imgUrl.contains("key="))
-        assertFalse(getUrl.contains("key="))
-        assertEquals(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-2.1",
-            getUrl
-        )
 
         val placeholderHeaderValue = "header-token-for-unit-test"
         val postReq = GeminiRequestBuilder.buildPostRequest(
@@ -47,12 +39,13 @@ class GeminiRequestBuilderTest {
             body = JSONObject().put("test", true)
         )
         val getReq = GeminiRequestBuilder.buildGetRequest(
-            url = getUrl,
+            url = GeminiRequestBuilder.modelsListUrl(),
             apiKey = placeholderHeaderValue
         )
 
         assertNull(postReq.url.query)
-        assertNull(getReq.url.query)
+        assertFalse(getReq.url.toString().contains("key="))
+        assertNull(getReq.url.queryParameter("key"))
         assertEquals(placeholderHeaderValue, postReq.header("x-goog-api-key"))
         assertEquals(placeholderHeaderValue, getReq.header("x-goog-api-key"))
     }
@@ -77,22 +70,6 @@ class GeminiRequestBuilderTest {
         assertTrue(prompt.contains("empty"))
         assertTrue(prompt.contains("never invent"))
         assertTrue(GeminiRequestBuilder.DIAG_SILENT_WAV_PROMPT.lowercase().contains("never invent"))
-    }
-
-    @Test
-    fun `image generateContent body requests TEXT and IMAGE modalities`() {
-        val body = GeminiRequestBuilder.buildImageGenerateContentBody("Calm story illustration")
-        val modalities = body.getJSONObject("generationConfig").getJSONArray("responseModalities")
-
-        assertEquals(2, modalities.length())
-        assertEquals("TEXT", modalities.getString(0))
-        assertEquals("IMAGE", modalities.getString(1))
-        assertEquals(
-            "16:9",
-            body.getJSONObject("generationConfig")
-                .getJSONObject("imageConfig")
-                .getString("aspectRatio")
-        )
     }
 
     @Test
@@ -224,7 +201,7 @@ class GeminiRequestBuilderTest {
     }
 
     @Test
-    fun `sentence TTS illustration and bundled caches change key on text voice or model edit and delete stale entries`() {
+    fun `sentence TTS and bundled caches change key on text voice or model edit and delete stale entries`() {
         val oldWorkshopText = "دَخَلَ خَالِدٌ مَرْسَمَ المَدْرَسَةِ."
         val newWorkshopText = "دَخَلَ خَالِدٌ غُرْفَةَ الرَّسْمِ."
 
@@ -287,20 +264,6 @@ class GeminiRequestBuilderTest {
         assertFalse("Legacy unhashed WAV must be deleted", legacyFile.exists())
         assertFalse("Old-text hashed WAV must be deleted", staleHashedFile.exists())
         assertTrue("Other story hashed WAV must remain untouched", otherStoryFile.exists())
-
-        // Illustration cache also hashes title + storyText + model and evicts legacy <id>.png
-        val illustDir = tempFolder.newFolder("illustrations")
-        val legacyIllust = File(illustDir, "level1_workshop.png").apply { writeBytes(ByteArray(64) { 7 }) }
-        val resolvedIllust = GeminiRequestBuilder.resolveIllustrationCacheFile(
-            cacheDir = illustDir,
-            textId = "level1_workshop",
-            title = "فِي غُرْفَةِ الرَّسْمِ",
-            storyText = newWorkshopText,
-            modelId = "gemini-nano-banana-2.1",
-            evictStale = true
-        )
-        assertFalse("Legacy unhashed illustration PNG must be deleted", legacyIllust.exists())
-        assertNotEquals("level1_workshop.png", resolvedIllust.name)
 
         // Bundled compressed-asset fallback cache also hashes content bytes and evicts stale files
         val bundledDir = tempFolder.newFolder("bundled_audio")
@@ -420,14 +383,6 @@ class GeminiRequestBuilderTest {
             capability = GeminiCapability.TTS
         )
         assertEquals("gemini-2.5-flash-preview-tts", fallbackTts)
-
-        // Image fallback picks available image model
-        val fallbackImage = GeminiRequestBuilder.selectBestModelForCapability(
-            configuredModel = "gemini-nano-banana-2.1",
-            availableModels = catalog,
-            capability = GeminiCapability.IMAGE_GENERATION
-        )
-        assertEquals("gemini-2.5-flash-image-preview", fallbackImage)
 
         // Diagnostic log sanitizer truncates to 300 chars
         val longBody = "x".repeat(450)

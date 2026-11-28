@@ -67,7 +67,7 @@ class ChildDataConsentTest {
     }
 
     @Test
-    fun `guard blocks child audio and image uploads without consent but allows content-only calls`() {
+    fun `guard blocks child audio uploads without consent but allows content-only calls`() {
         val noConsent = AppSettings(aiEnabled = true, hasApiKey = true, childDataAiConsent = false)
         assertEquals(
             GeminiAccessGuard.Denial.CHILD_DATA_CONSENT_MISSING,
@@ -116,7 +116,7 @@ class ChildDataConsentTest {
     }
 
     @Test
-    fun `transcribeAudio and suggestPaperMistakes fail fast without child data consent`() = runTest {
+    fun `transcribeAudio fails fast without child data consent`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) {
             tempFolder.newFile("no_consent.preferences_pb")
@@ -129,19 +129,15 @@ class ChildDataConsentTest {
 
         val provider = GeminiProvider(context, store)
         val wav = writeSineWav(tempFolder.newFile("child.wav"))
-        val photo = tempFolder.newFile("notebook.jpg").apply { writeBytes(ByteArray(32) { 1 }) }
 
         val audio = provider.transcribeAudio(wav, "gemini-2.5-flash")
-        val image = provider.suggestPaperMistakes(photo, "ذهب سامي", "gemini-2.5-flash")
 
         assertTrue(audio.isFailure)
         assertEquals(GeminiAccessGuard.CHILD_DATA_CONSENT_MESSAGE_AR, audio.exceptionOrNull()?.message)
-        assertTrue(image.isFailure)
-        assertEquals(GeminiAccessGuard.CHILD_DATA_CONSENT_MESSAGE_AR, image.exceptionOrNull()?.message)
     }
 
     @Test
-    fun `with consent the audio and image calls pass the consent guard`() = runTest {
+    fun `with consent the audio call passes the consent guard`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) {
             tempFolder.newFile("with_consent.preferences_pb")
@@ -152,14 +148,11 @@ class ChildDataConsentTest {
 
         val provider = GeminiProvider(context, store)
         val wav = writeSineWav(tempFolder.newFile("child2.wav"))
-        val photo = tempFolder.newFile("notebook2.jpg").apply { writeBytes(ByteArray(32) { 1 }) }
 
         // The stored "key" cannot be decrypted, so the call stops at the key check (no network),
         // but crucially NOT at the AI-disabled / consent guards.
         val audio = provider.transcribeAudio(wav, "gemini-2.5-flash")
-        val image = provider.suggestPaperMistakes(photo, "ذهب سامي", "gemini-2.5-flash")
         assertEquals(GeminiAccessGuard.MISSING_KEY_MESSAGE_AR, audio.exceptionOrNull()?.message)
-        assertEquals(GeminiAccessGuard.MISSING_KEY_MESSAGE_AR, image.exceptionOrNull()?.message)
     }
 
     @Test

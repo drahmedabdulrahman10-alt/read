@@ -11,7 +11,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiProvider
 import com.example.data.ai.GeminiCallException
 import com.example.data.ai.GeminiProvider
-import com.example.data.ai.GeminiRequestBuilder
 import com.example.data.ai.SentenceAiFeedback
 import com.example.data.content.BundledContent
 import com.example.data.local.AppRepository
@@ -134,8 +133,6 @@ data class ReadingUiState(
     val stepGateHintAr: String? = null,
     val parentSkipDialog: ParentSkipDialogState? = null,
     val bundledCoverUri: String? = null,
-    val illustrationFile: File? = null,
-    val illustrationError: String? = null,
     val speakingWord: String? = null,
     val showTtsArabicNotice: Boolean = false,
     // Step 1: Listen
@@ -322,7 +319,7 @@ class ReadingViewModel(
 
         viewModelScope.launch {
             if (story != null) {
-                loadStoryIllustration(story)
+                _uiState.update { it.copy(bundledCoverUri = bundledContent.coverUri(story.id)) }
                 // Check if daily soft cap is already reached when starting a new session
                 val settings = settingsDataStore.settingsFlow.first()
                 val todayRounds = repository.getTodayRoundsSnapshot()
@@ -436,36 +433,6 @@ class ReadingViewModel(
         }
     }
 
-    private suspend fun loadStoryIllustration(story: StoryText) {
-        val coverUri = bundledContent.coverUri(story.id)
-        if (coverUri != null) {
-            _uiState.update { it.copy(bundledCoverUri = coverUri, illustrationError = null) }
-            return
-        }
-        val settings = settingsDataStore.settingsFlow.first()
-        val cachedFile = GeminiRequestBuilder.resolveIllustrationCacheFile(
-            cacheDir = File(appContext.filesDir, "illustrations"),
-            textId = story.id,
-            title = story.title,
-            storyText = story.fullText,
-            modelId = settings.modelsConfig.imageModel,
-            evictStale = true
-        )
-        if (cachedFile.exists() && cachedFile.length() > 0L) {
-            _uiState.update { it.copy(illustrationFile = cachedFile, illustrationError = null) }
-            return
-        }
-        if (settings.aiEnabled && settings.hasApiKey) {
-            aiProvider.generateStoryIllustration(
-                textId = story.id,
-                title = story.title,
-                storyText = story.fullText,
-                modelId = settings.modelsConfig.imageModel
-            ).onSuccess { file ->
-                _uiState.update { it.copy(illustrationFile = file, illustrationError = null) }
-            }
-        }
-    }
 
     fun selectStep(step: ReadingStep) {
         val cur = _uiState.value

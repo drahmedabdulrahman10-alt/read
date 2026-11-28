@@ -41,7 +41,6 @@ data class AppSettings(
     val isPinSet: Boolean = false,
     val modelsConfig: GeminiModelsConfig = GeminiModelsConfig(),
     val dailyGoalRounds: Int = MasteryConfig.DAILY_GOAL_ROUNDS_DEFAULT,
-    val dailyGoalMinutes: Int = MasteryConfig.DAILY_GOAL_MINUTES,
     val practiceDays: Set<PracticeDay> = PracticeDay.ALL_DAYS,
     val reminderEnabled: Boolean = false,
     val reminderHour: Int = MasteryConfig.DEFAULT_REMINDER_HOUR,
@@ -50,7 +49,7 @@ data class AppSettings(
     val keepDiagnosticRecordings: Boolean = false,
     val readingListenerDefault: ReadingListenerDefaultPreference = ReadingListenerDefaultPreference.ASK_EVERY_TIME,
     val lastReadingListenerMode: ReadingListenerMode? = null,
-    /** Parent's explicit consent to send the child's voice/photos to Gemini. Default: no. */
+    /** Parent's explicit consent to send the child's voice to Gemini. Default: no. */
     val childDataAiConsent: Boolean = false,
     val childDataAiConsentAtMs: Long = 0L,
     /** Parent choice: levels 1..N are open in addition to the levels the child earned. */
@@ -62,7 +61,7 @@ data class AppSettings(
 ) {
     /**
      * True only when AI is on, a key exists AND the parent consented to child data leaving the device.
-     * Gate for every feature that uploads child audio/photos or shows the smart summary.
+     * Gate for features that upload child audio or show the smart summary.
      */
     val childDataAiAllowed: Boolean
         get() = aiEnabled && hasApiKey && childDataAiConsent
@@ -187,7 +186,6 @@ class SettingsDataStore(
             rawLegacyMinutes != null -> PracticeGoalLogic.migrateMinutesGoalToRounds(rawLegacyMinutes)
             else -> MasteryConfig.DAILY_GOAL_ROUNDS_DEFAULT
         }
-        val goalMinutes = PracticeGoalLogic.approxMinutesForRounds(goalRounds)
 
         val explicitModelsVersion = prefs[Keys.MODELS_EXPLICIT_VERSION] ?: 0
         fun resolveTextRoleModel(stored: String?, fallback: String): String {
@@ -234,7 +232,6 @@ class SettingsDataStore(
                     ?: defaults.ttsVoice
             ),
             dailyGoalRounds = goalRounds,
-            dailyGoalMinutes = goalMinutes,
             practiceDays = PracticeDay.fromCsvOrDefault(prefs[Keys.PRACTICE_DAYS_CSV]),
             reminderEnabled = prefs[Keys.REMINDER_ENABLED] ?: false,
             reminderHour = (prefs[Keys.REMINDER_HOUR] ?: MasteryConfig.DEFAULT_REMINDER_HOUR).coerceIn(0, 23),
@@ -364,14 +361,6 @@ class SettingsDataStore(
         }
         dataStore.edit { prefs ->
             prefs[Keys.DAILY_GOAL_ROUNDS] = valid
-            prefs[Keys.DAILY_GOAL_MINUTES] = PracticeGoalLogic.approxMinutesForRounds(valid)
-        }
-    }
-
-    suspend fun setDailyGoalMinutes(minutes: Int) {
-        dataStore.edit { prefs ->
-            prefs[Keys.DAILY_GOAL_MINUTES] = minutes
-            prefs.remove(Keys.DAILY_GOAL_ROUNDS)
         }
     }
 

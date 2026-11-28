@@ -58,8 +58,7 @@ enum class GeminiCapability {
     TEXT,
     AUDIO_TRANSCRIPTION,
     VISION,
-    TTS,
-    IMAGE_GENERATION
+    TTS
 }
 
 data class GeminiModelInfo(
@@ -71,7 +70,7 @@ data class GeminiModelInfo(
 /**
  * Central, side-effect-free access rules for Gemini calls.
  * - Every call needs AI enabled (and a key, checked by the provider).
- * - Calls that upload child-generated audio/images additionally need the parent's explicit consent.
+ * - Calls that upload child-generated audio additionally need the parent's explicit consent.
  */
 internal object GeminiAccessGuard {
     const val AI_DISABLED_MESSAGE_AR = "ميزات الذكاء الاصطناعي متوقفة حاليًا في الإعدادات."
@@ -138,12 +137,6 @@ object GeminiRequestBuilder {
 
     fun generateContentUrl(modelId: String): String =
         "$BASE_MODELS_URL/${cleanModelId(modelId)}:generateContent"
-
-    fun imagenPredictUrl(modelId: String): String =
-        "$BASE_MODELS_URL/${cleanModelId(modelId)}:predict"
-
-    fun modelGetUrl(modelId: String): String =
-        "$BASE_MODELS_URL/${cleanModelId(modelId)}"
 
     fun buildPostRequest(url: String, apiKey: String, body: JSONObject): Request =
         Request.Builder()
@@ -244,20 +237,11 @@ object GeminiRequestBuilder {
             GeminiModelsConfig.isAutoFastFlash(cleanConfigured)
         val excludedLower = excludedModels.map { cleanModelId(it).lowercase() }.toSet()
 
-        val requiredMethod = if (
-            capability == GeminiCapability.IMAGE_GENERATION &&
-            cleanConfigured.startsWith("imagen", ignoreCase = true)
-        ) {
-            "predict"
-        } else {
-            "generateContent"
-        }
-
         if (!isAutoDefault) {
             val matchingConfigured = availableModels.firstOrNull { info ->
                 info.id.equals(cleanConfigured, ignoreCase = true) &&
                     info.id.lowercase() !in excludedLower &&
-                    (info.supportedMethods.isEmpty() || requiredMethod in info.supportedMethods)
+                    (info.supportedMethods.isEmpty() || "generateContent" in info.supportedMethods)
             }
             if (matchingConfigured != null) {
                 return matchingConfigured.id
@@ -319,18 +303,6 @@ object GeminiRequestBuilder {
                     ?: staticFallbackFor(capability, excludedLower, cleanConfigured)
             }
 
-            GeminiCapability.IMAGE_GENERATION -> {
-                val valid = candidates.filter { info ->
-                    val lower = info.id.lowercase()
-                    val isGenImage = (lower.contains("image") || lower.contains("banana")) &&
-                        (info.supportedMethods.isEmpty() || "generateContent" in info.supportedMethods)
-                    val isImagen = lower.startsWith("imagen") &&
-                        (info.supportedMethods.isEmpty() || "predict" in info.supportedMethods)
-                    isGenImage || isImagen
-                }
-                valid.sortedWith(imageModelComparator).firstOrNull()?.id
-                    ?: staticFallbackFor(capability, excludedLower, cleanConfigured)
-            }
         }
     }
 
@@ -399,20 +371,6 @@ object GeminiRequestBuilder {
         la.compareTo(lb)
     }
 
-    private val imageModelComparator = Comparator<GeminiModelInfo> { a, b ->
-        val la = a.id.lowercase()
-        val lb = b.id.lowercase()
-        val genCmp = (if (la.startsWith("gemini")) 0 else 1).compareTo(if (lb.startsWith("gemini")) 0 else 1)
-        if (genCmp != 0) return@Comparator genCmp
-        val flashCmp = (if (la.contains("flash")) 0 else 1).compareTo(if (lb.contains("flash")) 0 else 1)
-        if (flashCmp != 0) return@Comparator flashCmp
-        val (majA, minA) = parseGeminiVersion(la)
-        val (majB, minB) = parseGeminiVersion(lb)
-        if (majA != majB) return@Comparator majB.compareTo(majA)
-        if (minA != minB) return@Comparator minB.compareTo(minA)
-        la.compareTo(lb)
-    }
-
     private fun staticFallbackFor(
         capability: GeminiCapability,
         excludedLower: Set<String>,
@@ -428,10 +386,6 @@ object GeminiRequestBuilder {
             )
             GeminiCapability.TTS -> listOf(
                 "gemini-2.5-flash-preview-tts"
-            )
-            GeminiCapability.IMAGE_GENERATION -> listOf(
-                "gemini-2.5-flash-image",
-                "imagen-3.0-generate-002"
             )
         }
         return candidates.firstOrNull { it.lowercase() !in excludedLower }
@@ -601,44 +555,6 @@ object GeminiRequestBuilder {
         return target
     }
 
-    fun illustrationCacheKey(
-        textId: String,
-        title: String,
-        storyText: String,
-        modelId: String
-    ): String {
-        val safeId = textId.trim().replace(safeFileIdRegex, "_")
-        val hash = sha256Hex12("${cleanModelId(modelId)}|$title|$storyText")
-        return "${safeId}_${hash}"
-    }
-
-    fun resolveIllustrationCacheFile(
-        cacheDir: File,
-        textId: String,
-        title: String,
-        storyText: String,
-        modelId: String,
-        evictStale: Boolean = true
-    ): File {
-        val safeId = textId.trim().replace(safeFileIdRegex, "_")
-        val key = illustrationCacheKey(textId, title, storyText, modelId)
-        val keepName = "$key.png"
-        val target = File(cacheDir, keepName)
-        if (evictStale && cacheDir.exists()) {
-            val legacyName = "$safeId.png"
-            val slotPrefix = "${safeId}_"
-            cacheDir.listFiles()?.forEach { file ->
-                val name = file.name
-                val isStale = (name == legacyName ||
-                    (name.startsWith(slotPrefix) && name.endsWith(".png"))) && name != keepName
-                if (isStale) {
-                    runCatching { file.delete() }
-                }
-            }
-        }
-        return target
-    }
-
     fun parseSentenceAiFeedback(
         rawResponse: String,
         validNonCorrectPositions: Set<Int>
@@ -678,25 +594,6 @@ object GeminiRequestBuilder {
             )
         }
     }
-
-    fun buildImageGenerateContentBody(prompt: String): JSONObject =
-        JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", prompt))
-                    )
-                )
-            )
-            put(
-                "generationConfig",
-                JSONObject()
-                    .put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
-                    .put("imageConfig", JSONObject().put("aspectRatio", "16:9"))
-            )
-        }
 
     fun supportsSpeechMetadata(modelId: String): Boolean {
         val clean = cleanModelId(modelId).lowercase()
@@ -1553,155 +1450,6 @@ $aggregatedReport
         }
     }
 
-    override suspend fun suggestPaperMistakes(
-        imageFile: File,
-        expectedText: String,
-        modelId: String
-    ): Result<PaperAnalysisResult> = withContext(Dispatchers.IO) {
-        val apiKey = requireKeyEnabledAndChildConsent("paper_vision", modelId).getOrElse {
-            return@withContext Result.failure(it)
-        }
-        if (!imageFile.exists()) {
-            return@withContext Result.failure(IllegalStateException("ملف الصورة غير موجود."))
-        }
-
-        val mime = if (imageFile.extension.lowercase() == "png") "image/png" else "image/jpeg"
-        val base64Img = Base64.encodeToString(imageFile.readBytes(), Base64.NO_WRAP)
-        val prompt = """
-Transcribe exactly what is written in Arabic in this handwritten photo, letter by letter, keeping spelling mistakes; do not correct anything. Output only the exact Arabic words written by the student, separated by spaces.
-        """.trimIndent()
-
-        executeGenerateContentWithFallback(
-            roleKey = ROLE_VISION,
-            roleLabelAr = "قراءة الورق",
-            configuredModel = modelId,
-            capability = GeminiCapability.VISION,
-            apiKey = apiKey,
-            callTimeoutMs = TIMEOUT_TRANSCRIPTION_MS,
-            firstAttemptBudgetMs = FIRST_ATTEMPT_TIMEOUT_TRANSCRIPTION_MS,
-            operation = "paper_vision",
-            buildBodyForModel = { activeModel ->
-                GeminiRequestBuilder.buildInlineMediaBody(
-                    prompt = prompt,
-                    mimeType = mime,
-                    base64Data = base64Img,
-                    modelId = activeModel
-                )
-            }
-        ).mapCatching { timed ->
-            val usedModel = timed.actualModelId.ifBlank { modelId }
-            val rawTranscript = ensureValidTextResponse(
-                timed,
-                operation = "paper_vision",
-                modelId = usedModel,
-                allowEmptySpeech = true
-            )
-            val dictationCheck = checkDictation(expectedText, rawTranscript)
-            val suggestions = dictationCheck
-                .filter { !it.isCorrect }
-                .map { res ->
-                    PaperMistakeSuggestion(
-                        expectedWord = res.expectedWord,
-                        observedWord = res.typedWord ?: "—",
-                        reasonAr = res.category?.labelAr ?: "مراجعة إملائية"
-                    )
-                }
-            PaperAnalysisResult(
-                rawTranscription = rawTranscript,
-                suggestions = suggestions
-            )
-        }
-    }
-
-    override suspend fun generateStoryIllustration(
-        textId: String,
-        title: String,
-        storyText: String,
-        modelId: String
-    ): Result<File> = withContext(Dispatchers.IO) {
-        val cacheDir = File(context.filesDir, "illustrations").apply { mkdirs() }
-        val cleanConfigured = GeminiRequestBuilder.cleanModelId(modelId)
-
-        val cachedFile = GeminiRequestBuilder.resolveIllustrationCacheFile(
-            cacheDir = cacheDir,
-            textId = textId,
-            title = title,
-            storyText = storyText,
-            modelId = cleanConfigured,
-            evictStale = true
-        )
-        if (cachedFile.exists() && cachedFile.length() > 0L) {
-            return@withContext Result.success(cachedFile)
-        }
-
-        val apiKey = requireKeyAndEnabled("illustration", modelId).getOrElse {
-            return@withContext Result.failure(it)
-        }
-        val catalog = ensureModelsCatalog(apiKey, forceRefresh = false)
-        val activeModel = GeminiRequestBuilder.selectBestModelForCapability(
-            configuredModel = cleanConfigured,
-            availableModels = catalog,
-            capability = GeminiCapability.IMAGE_GENERATION,
-            excludedModels = fallbackCoordinator.notFoundSnapshot()
-        )
-        recordModelUsage(ROLE_IMAGE, "رسومات القصص", cleanConfigured, activeModel)
-
-        val prompt = "Flat, calm, modern editorial illustration suitable for teenagers depicting the Arabic story \"$title\": $storyText. Warm cream, cobalt blue, and muted terracotta palette. Strictly no text, no letters, no Arabic or English words inside the image."
-
-        if (activeModel.startsWith("imagen", ignoreCase = true)) {
-            val url = GeminiRequestBuilder.imagenPredictUrl(activeModel)
-            val body = JSONObject().apply {
-                put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
-                put("parameters", JSONObject().put("sampleCount", 1).put("aspectRatio", "16:9"))
-            }
-            val result = executeJsonRequest(
-                req = GeminiRequestBuilder.buildPostRequest(url, apiKey, body),
-                callTimeoutMs = TIMEOUT_ILLUSTRATION_MS,
-                operation = "illustration",
-                modelId = activeModel
-            )
-            return@withContext result.mapCatching { timed ->
-                val predictions = timed.json.optJSONArray("predictions")
-                val b64 = predictions?.optJSONObject(0)?.optString("bytesBase64Encoded").orEmpty()
-                if (b64.isBlank()) {
-                    throw recordFailure(
-                        operation = "illustration",
-                        modelId = activeModel,
-                        code = "parse_error (empty_image)",
-                        latencyMs = timed.latencyMs,
-                        messageAr = "لم تُعد الخدمة صورة صالحة."
-                    )
-                }
-                cachedFile.writeBytes(Base64.decode(b64, Base64.DEFAULT))
-                cachedFile
-            }
-        } else {
-            val body = GeminiRequestBuilder.buildImageGenerateContentBody(prompt)
-            return@withContext executeGenerateContentWithFallback(
-                roleKey = ROLE_IMAGE,
-                roleLabelAr = "رسومات القصص",
-                configuredModel = cleanConfigured,
-                capability = GeminiCapability.IMAGE_GENERATION,
-                apiKey = apiKey,
-                callTimeoutMs = TIMEOUT_ILLUSTRATION_MS,
-                operation = "illustration",
-                buildBodyForModel = { body }
-            ).mapCatching { timed ->
-                val usedModel = timed.actualModelId.ifBlank { activeModel }
-                val b64 = extractInlineBytes(timed.json, mimePrefix = "image/")
-                    ?: throw recordFailure(
-                        operation = "illustration",
-                        modelId = usedModel,
-                        code = "parse_error (missing_image_part)",
-                        latencyMs = timed.latencyMs,
-                        messageAr = "لم تُعد الخدمة صورة صالحة."
-                    )
-                cachedFile.writeBytes(Base64.decode(b64, Base64.DEFAULT))
-                cachedFile
-            }
-        }
-    }
-
     override suspend fun generateTtsAudio(
         textId: String,
         sentenceIndex: Int,
@@ -1894,9 +1642,6 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
             val ttsModelCfg = GeminiRequestBuilder.cleanModelId(
                 config.ttsModel.trim().ifBlank { defaults.ttsModel }
             )
-            val imageModelCfg = GeminiRequestBuilder.cleanModelId(
-                config.imageModel.trim().ifBlank { defaults.imageModel }
-            )
 
             val apiKey = try {
                 settingsDataStore.getDecryptedApiKey()
@@ -1950,7 +1695,6 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                     val textExists = !textAuto && GeminiRequestBuilder.isModelInCatalog(textModelCfg, catalog, "generateContent")
                     val transExists = !transAuto && GeminiRequestBuilder.isModelInCatalog(transModelCfg, catalog, "generateContent")
                     val ttsExists = GeminiRequestBuilder.isModelInCatalog(ttsModelCfg, catalog, "generateContent")
-                    val imageExists = GeminiRequestBuilder.isModelInCatalog(imageModelCfg, catalog)
 
                     val resolvedText = GeminiRequestBuilder.selectBestModelForCapability(
                         textModelCfg, catalog, GeminiCapability.TEXT
@@ -1964,15 +1708,11 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                     val resolvedTts = GeminiRequestBuilder.selectBestModelForCapability(
                         ttsModelCfg, catalog, GeminiCapability.TTS
                     )
-                    val resolvedImage = GeminiRequestBuilder.selectBestModelForCapability(
-                        imageModelCfg, catalog, GeminiCapability.IMAGE_GENERATION
-                    )
 
                     recordModelUsage(ROLE_COACH, "المعلّم الذكي", textModelCfg, resolvedText)
                     recordModelUsage(ROLE_TRANSCRIPTION, "تفريغ الصوت", transModelCfg, resolvedTrans)
                     recordModelUsage(ROLE_VISION, "قراءة الورق", visionModelCfg, resolvedVision)
                     recordModelUsage(ROLE_TTS, "النطق الصوتي", ttsModelCfg, resolvedTts)
-                    recordModelUsage(ROLE_IMAGE, "رسومات القصص", imageModelCfg, resolvedImage)
 
                     val detail = buildString {
                         append("إجمالي النماذج=${catalog.size} · ")
@@ -1993,10 +1733,9 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                             )
                         }
                         append("$ttsModelCfg=${if (ttsExists) "موجود" else "غائب←$resolvedTts"} · ")
-                        append("$imageModelCfg=${if (imageExists) "موجود" else "غائب←$resolvedImage"}")
                     }
                     logDiagInfo(
-                        "DIAG step=1 stage=models_list code=HTTP_${timed.httpCode} elapsedMs=${timed.latencyMs}ms count=${catalog.size} resolvedText=$resolvedText resolvedTrans=$resolvedTrans textExists=$textExists transExists=$transExists ttsExists=$ttsExists imageExists=$imageExists"
+                        "DIAG step=1 stage=models_list code=HTTP_${timed.httpCode} elapsedMs=${timed.latencyMs}ms count=${catalog.size} resolvedText=$resolvedText resolvedTrans=$resolvedTrans textExists=$textExists transExists=$transExists ttsExists=$ttsExists"
                     )
                     steps.add(
                         GeminiDiagStepResult(
@@ -2334,7 +2073,7 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
         return cachedFile
     }
 
-    private enum class ProbeKind { TEXT, IMAGE_META, TTS }
+    private enum class ProbeKind { TEXT, TTS }
 
     private data class ModelProbe(
         val kind: ProbeKind,
@@ -2355,9 +2094,6 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
             val visionId = GeminiRequestBuilder.cleanModelId(
                 config.visionModel.trim().ifBlank { defaults.visionModel }
             )
-            val imageModel = GeminiRequestBuilder.cleanModelId(
-                config.imageModel.trim().ifBlank { defaults.imageModel }
-            )
             val ttsModel = GeminiRequestBuilder.cleanModelId(
                 config.ttsModel.trim().ifBlank { defaults.ttsModel }
             )
@@ -2371,7 +2107,6 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                 if (visionId != transId && visionId != coachId) {
                     add(ModelProbe(ProbeKind.TEXT, visionId, ROLE_VISION, "قراءة الورق"))
                 }
-                add(ModelProbe(ProbeKind.IMAGE_META, imageModel, ROLE_IMAGE, "رسومات القصص"))
                 add(ModelProbe(ProbeKind.TTS, ttsModel, ROLE_TTS, "النطق الصوتي"))
             }
 
@@ -2480,57 +2215,6 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
                                 modelId = probe.modelId,
                                 isWorking = false,
                                 errorAr = err.message ?: "تعذّر الاتصال بالنموذج."
-                            )
-                        }
-                    )
-                }
-
-                ProbeKind.IMAGE_META -> {
-                    val targetModel = GeminiRequestBuilder.selectBestModelForCapability(
-                        configuredModel = probe.modelId,
-                        availableModels = catalog,
-                        capability = GeminiCapability.IMAGE_GENERATION,
-                        excludedModels = fallbackCoordinator.notFoundSnapshot()
-                    )
-                    recordModelUsage(probe.roleKey, probe.roleLabelAr, probe.modelId, targetModel)
-                    val url = GeminiRequestBuilder.modelGetUrl(targetModel)
-                    val req = GeminiRequestBuilder.buildGetRequest(url, apiKey)
-                    executeJsonRequest(
-                        req = req,
-                        callTimeoutMs = TIMEOUT_CONNECTION_TEST_MS,
-                        operation = "probe_image",
-                        modelId = targetModel
-                    ).fold(
-                        onSuccess = { timed ->
-                            if (timed.json.optString("name").isNotBlank()) {
-                                ModelConnectionResult(
-                                    modelId = probe.modelId,
-                                    isWorking = true,
-                                    actualModelId = targetModel,
-                                    didFallback = !targetModel.equals(probe.modelId, ignoreCase = true)
-                                )
-                            } else {
-                                recordFailure(
-                                    operation = "probe_image",
-                                    modelId = targetModel,
-                                    code = "parse_error (missing_model_name)",
-                                    latencyMs = timed.latencyMs,
-                                    messageAr = "تعذّر التحقق من بيانات النموذج."
-                                )
-                                ModelConnectionResult(
-                                    modelId = probe.modelId,
-                                    isWorking = false,
-                                    errorAr = "تعذّر التحقق من بيانات النموذج.",
-                                    actualModelId = targetModel
-                                )
-                            }
-                        },
-                        onFailure = { err ->
-                            ModelConnectionResult(
-                                modelId = probe.modelId,
-                                isWorking = false,
-                                errorAr = err.message ?: "تعذّر الوصول للنموذج المحدد.",
-                                actualModelId = targetModel
                             )
                         }
                     )
@@ -2780,10 +2464,6 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
         return sb.toString()
     }
 
-    private fun extractInlineBytes(json: JSONObject, mimePrefix: String): String? {
-        return findInlineDataPart(json, mimePrefix)?.optString("data")?.takeIf { it.isNotBlank() }
-    }
-
     private fun findInlineDataPart(json: JSONObject, mimePrefix: String): JSONObject? {
         val candidates = json.optJSONArray("candidates") ?: return null
         val first = candidates.optJSONObject(0) ?: return null
@@ -2803,7 +2483,6 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
         const val ROLE_TRANSCRIPTION = "transcription"
         const val ROLE_COACH = "coach"
         const val ROLE_VISION = "vision"
-        const val ROLE_IMAGE = "image"
         const val ROLE_TTS = "tts"
 
         const val CONNECT_TIMEOUT_MS = 6_000L
@@ -2816,7 +2495,6 @@ Transcribe exactly what is written in Arabic in this handwritten photo, letter b
         const val TIMEOUT_WORD_TTS_MS = 20_000L
         const val TIMEOUT_PARENT_SUMMARY_MS = 60_000L
         const val TIMEOUT_CONNECTION_TEST_MS = 20_000L
-        const val TIMEOUT_ILLUSTRATION_MS = 60_000L
         const val BUSY_MODEL_TTL_MS = GeminiFallbackCoordinator.DEFAULT_BUSY_TTL_MS
         const val TTS_QUOTA_COOLDOWN_MS = GeminiFallbackCoordinator.DEFAULT_TTS_QUOTA_COOLDOWN_MS
     }

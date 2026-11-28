@@ -6,8 +6,6 @@ import java.util.Calendar
 object MasteryConfig {
     const val PASS_ACCURACY_THRESHOLD = 0.90f
     const val REQUIRED_QUESTIONS_ANSWERED = 2
-    const val DAILY_GOAL_MINUTES = 10
-    val DAILY_GOAL_CHOICES = listOf(5, 10, 15, 20, 30)
     const val DAILY_GOAL_ROUNDS_DEFAULT = 3
     val DAILY_GOAL_ROUNDS_CHOICES = listOf(2, 3, 4, 5)
     const val MINUTES_PER_ROUND_APPROX = 3.5f
@@ -22,7 +20,6 @@ object MasteryConfig {
     const val DEFAULT_REMINDER_HOUR = 17
     const val DEFAULT_REMINDER_MINUTE = 0
     const val MAX_PRACTICE_IDLE_GAP_MS = 120_000L
-    const val MAX_RE_READINGS = 3
     const val MIN_TEXT_SIZE_SP = 24f
     const val DEFAULT_TEXT_SIZE_SP = 26f
     const val MAX_TEXT_SIZE_SP = 36f

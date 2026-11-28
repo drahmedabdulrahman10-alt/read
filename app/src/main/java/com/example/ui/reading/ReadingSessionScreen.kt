@@ -113,7 +113,6 @@ import com.example.ui.components.DailySoftCapScreen
 import com.example.ui.components.MovementBreakScreen
 import com.example.ui.components.NO_ARABIC_VOICE_MESSAGE_AR
 import com.example.ui.components.PracticeSessionLifecycleTracker
-import com.example.ui.components.StoryIllustrationCard
 import com.example.ui.components.TtsArabicNoticeCard
 import com.example.ui.components.UnreviewedBadge
 import com.example.ui.components.observePracticeTouchActivity

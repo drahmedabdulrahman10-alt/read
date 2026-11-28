@@ -19,7 +19,6 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ai.AiProvider
 import com.example.data.ai.ModelConnectionResult
-import com.example.data.ai.PaperAnalysisResult
 import com.example.data.ai.SentenceAiFeedback
 import com.example.data.content.BundledContent
 import com.example.data.local.AppRepository
@@ -442,19 +441,6 @@ class ReadingViewModelStepLockTest {
 
         override suspend fun generateParentSmartSummary(aggregatedReport: String, modelId: String): Result<String> =
             Result.failure(UnsupportedOperationException())
-
-        override suspend fun suggestPaperMistakes(
-            imageFile: File,
-            expectedText: String,
-            modelId: String
-        ): Result<PaperAnalysisResult> = Result.failure(UnsupportedOperationException())
-
-        override suspend fun generateStoryIllustration(
-            textId: String,
-            title: String,
-            storyText: String,
-            modelId: String
-        ): Result<File> = Result.failure(UnsupportedOperationException())
 
         override suspend fun generateTtsAudio(
             textId: String,

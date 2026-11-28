@@ -57,13 +57,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
-import com.example.data.ai.GeminiRequestBuilder
 import com.example.data.local.db.TextProgressEntity
 import com.example.domain.model.DictationInputMethod
 import com.example.domain.model.DictationMode
@@ -82,7 +80,6 @@ import com.example.ui.theme.WarmBorder
 import com.example.ui.theme.WarmOffWhite
 import com.example.ui.theme.WarmSurface
 import com.example.ui.theme.WarmSurfaceVariant
-import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,7 +91,6 @@ fun HomeScreen(
     onStartWarmup: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val context = LocalContext.current
 
     Scaffold(
         containerColor = WarmOffWhite,
@@ -167,8 +163,6 @@ fun HomeScreen(
                             texts = texts,
                             progressMap = state.progressMap,
                             bundledCoverUris = state.bundledCoverUris,
-                            illustrationsDir = File(context.filesDir, "illustrations"),
-                            imageModel = state.imageModel,
                             onOpenReading = onOpenReading,
                             isDictationModeUnlocked = { textId, mode ->
                                 viewModel.isDictationModeUnlocked(textId, mode, state.progressMap)
@@ -401,8 +395,6 @@ private fun LevelPathCard(
     texts: List<StoryText>,
     progressMap: Map<String, TextProgressEntity>,
     bundledCoverUris: Map<String, String>,
-    illustrationsDir: File,
-    imageModel: String,
     onOpenReading: (String, Int) -> Unit,
     isDictationModeUnlocked: (String, DictationMode) -> Boolean,
     onOpenDictation: (String, DictationMode, DictationInputMethod) -> Unit
@@ -484,21 +476,10 @@ private fun LevelPathCard(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     texts.forEach { text ->
                         val progress = progressMap[text.id]
-                        val cachedFile = GeminiRequestBuilder.resolveIllustrationCacheFile(
-                            cacheDir = illustrationsDir,
-                            textId = text.id,
-                            title = text.title,
-                            storyText = text.fullText,
-                            modelId = imageModel,
-                            evictStale = false
-                        )
-                        val hasCachedIllust = cachedFile.exists() && cachedFile.length() > 0L
-                        val coverModel: Any? = bundledCoverUris[text.id]
-                            ?: cachedFile.takeIf { hasCachedIllust }
                         ReadingTextItem(
                             story = text,
                             progress = progress,
-                            coverModel = coverModel,
+                            coverModel = bundledCoverUris[text.id],
                             onOpenRound = { roundIdx -> onOpenReading(text.id, roundIdx) },
                             isDictationModeUnlocked = { mode -> isDictationModeUnlocked(text.id, mode) },
                             onStartDictation = { mode, method -> onOpenDictation(text.id, mode, method) }
