@@ -8,7 +8,6 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,17 +24,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Science
@@ -53,7 +48,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -76,13 +70,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -93,7 +84,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.reminder.ReminderNotificationHelper
-import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.MasteryConfig
 import com.example.domain.model.PracticeDay
 import com.example.domain.model.ReadingListenerDefaultPreference
@@ -291,18 +281,12 @@ fun ParentAreaScreen(
                                 onClearNotificationPermissionDenied = { viewModel.clearNotificationPermissionDenied() },
                                 onSelectReminderTime = { h, m -> viewModel.setReminderTime(h, m) },
                                 onSendTestReminder = { viewModel.sendTestReminder() },
-                                onToggleAdvancedDictation = { viewModel.setAdvancedDictationEnabled(it) },
                                 onToggleKeepRecordings = { viewModel.setKeepDiagnosticRecordings(it) },
                                 onToggleAi = { viewModel.setAiEnabled(it) },
                                 onToggleChildDataConsent = { viewModel.setChildDataAiConsent(it) },
-                                onActivateAiOnboarding = { key, cfg ->
-                                    viewModel.activateAiOnboarding(key, cfg)
-                                },
-                                onSaveApiKey = { viewModel.saveApiKey(it) },
-                                onTestConnection = { viewModel.testConnection(it) },
+                                onSaveAndEnable = { viewModel.activateAiOnboarding(it) },
                                 onSelectEngine = { viewModel.setEngineMode(it) },
                                 onSelectReadingListenerDefault = { viewModel.setReadingListenerDefault(it) },
-                                onSaveModels = { viewModel.saveModelsConfig(it) },
                                 onChangeTextSize = { viewModel.setStoryTextSize(it) },
                                 onResetProgress = { viewModel.resetProgress() },
                                 onOpenLab = onOpenLab
@@ -311,87 +295,6 @@ fun ParentAreaScreen(
                         Spacer(modifier = Modifier.height(24.dp))
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PinGateContent(
-    isPinSet: Boolean,
-    error: String?,
-    onSubmitPin: (String, String?) -> Unit
-) {
-    var pin by remember { mutableStateOf("") }
-    var confirmPin by remember { mutableStateOf("") }
-
-    Card(
-        modifier = Modifier
-            .widthIn(max = 420.dp)
-            .padding(24.dp),
-        colors = CardDefaults.cardColors(containerColor = WarmSurface),
-        border = BorderStroke(1.dp, WarmBorder)
-    ) {
-        Column(
-            modifier = Modifier.padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text(
-                text = if (isPinSet) "أدخل رمز وليّ الأمر" else "تعيين رمز وليّ الأمر (4 أرقام)",
-                style = MaterialTheme.typography.titleLarge,
-                color = DeepNavy
-            )
-            Text(
-                text = if (isPinSet) {
-                    "هذه المنطقة مخصّصة لمتابعة التقدّم وضبط الإعدادات."
-                } else {
-                    "اختر رمزًا من 4 أرقام لحماية إعدادات وليّ الأمر."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MutedNavy
-            )
-
-            OutlinedTextField(
-                value = pin,
-                onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) pin = it },
-                label = { Text("الرمز (4 أرقام)") },
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("parent_pin_input")
-            )
-
-            if (!isPinSet) {
-                OutlinedTextField(
-                    value = confirmPin,
-                    onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) confirmPin = it },
-                    label = { Text("تأكيد الرمز") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("parent_pin_confirm_input")
-                )
-            }
-
-            if (!error.isNullOrBlank()) {
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = CorrectionRed
-                )
-            }
-
-            Button(
-                onClick = { onSubmitPin(pin, if (isPinSet) null else confirmPin) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("parent_pin_submit")
-            ) {
-                Text(if (isPinSet) "دخول" else "حفظ الرمز والدخول")
             }
         }
     }
@@ -847,41 +750,17 @@ private fun ParentSettingsContent(
     onClearNotificationPermissionDenied: () -> Unit,
     onSelectReminderTime: (Int, Int) -> Unit,
     onSendTestReminder: () -> Unit,
-    onToggleAdvancedDictation: (Boolean) -> Unit,
     onToggleKeepRecordings: (Boolean) -> Unit,
     onToggleAi: (Boolean) -> Unit,
     onToggleChildDataConsent: (Boolean) -> Unit,
-    onActivateAiOnboarding: (String, GeminiModelsConfig) -> Unit,
-    onSaveApiKey: (String) -> Unit,
-    onTestConnection: (GeminiModelsConfig) -> Unit,
+    onSaveAndEnable: (String) -> Unit,
     onSelectEngine: (SpeechEngineMode) -> Unit,
     onSelectReadingListenerDefault: (ReadingListenerDefaultPreference) -> Unit,
-    onSaveModels: (GeminiModelsConfig) -> Unit,
     onChangeTextSize: (Float) -> Unit,
     onResetProgress: () -> Unit,
     onOpenLab: () -> Unit
 ) {
-    val clipboardManager = LocalClipboardManager.current
-    var apiKeyInput by remember { mutableStateOf("") }
-    var showModelsSection by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
-
-    val models = state.settings.modelsConfig
-    var transcriptionModel by remember(models.transcriptionModel) { mutableStateOf(models.transcriptionModel) }
-    var coachModel by remember(models.coachModel) { mutableStateOf(models.coachModel) }
-    var visionModel by remember(models.visionModel) { mutableStateOf(models.visionModel) }
-    var imageModel by remember(models.imageModel) { mutableStateOf(models.imageModel) }
-    var ttsModel by remember(models.ttsModel) { mutableStateOf(models.ttsModel) }
-    var ttsVoice by remember(models.ttsVoice) { mutableStateOf(models.ttsVoice) }
-
-    val currentEditedConfig = GeminiModelsConfig(
-        transcriptionModel = transcriptionModel,
-        coachModel = coachModel,
-        visionModel = visionModel,
-        imageModel = imageModel,
-        ttsModel = ttsModel,
-        ttsVoice = ttsVoice
-    )
 
     DailyGoalAndReminderSection(
         state = state,
@@ -983,292 +862,13 @@ private fun ParentSettingsContent(
         }
     }
 
-    // AI Onboarding & Key (strictly optional, with privacy notice)
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("ai_onboarding_card"),
-        colors = CardDefaults.cardColors(containerColor = WarmSurface),
-        border = BorderStroke(
-            if (highlightAiOnboarding) 2.dp else 1.dp,
-            if (highlightAiOnboarding) LearnerBlue else WarmBorder
-        )
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "الذكاء الاصطناعي (اختياري)",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = DeepNavy,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "يعمل التطبيق بالكامل دون مفتاح (بالتعرّف الصوتي على الجهاز والصوت المدمج). عند تفعيل مفتاح Gemini اختياريًا، تُرسَل التسجيلات الصوتية إلى Google للمعالجة.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MutedNavy
-                    )
-                }
-                Switch(
-                    checked = state.settings.aiEnabled,
-                    onCheckedChange = onToggleAi,
-                    enabled = state.settings.hasApiKey,
-                    modifier = Modifier.testTag("settings_ai_switch")
-                )
-            }
-
-            Surface(
-                color = if (state.settings.childDataAiConsent) CalmGreenContainer else CalmAmberContainer,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(
-                    1.dp,
-                    if (state.settings.childDataAiConsent) CalmGreen.copy(alpha = 0.4f) else CalmAmber.copy(alpha = 0.5f)
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("child_data_consent_card")
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = CHILD_DATA_CONSENT_NOTICE_AR,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = DeepNavy
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = CHILD_DATA_CONSENT_SWITCH_LABEL_AR,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = DeepNavy,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Switch(
-                            checked = state.settings.childDataAiConsent,
-                            onCheckedChange = onToggleChildDataConsent,
-                            modifier = Modifier.testTag("child_data_consent_switch")
-                        )
-                    }
-                }
-            }
-
-            if (state.settings.hasApiKey && state.settings.aiEnabled) {
-                Surface(
-                    color = CalmGreenContainer,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "✓ مفتاح Gemini محفوظ ومشفّر محليًا، وميزات الذكاء الاصطناعي نشطة.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = CalmGreen,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
-                }
-            }
-
-            if (!state.ttsQuotaNoteAr.isNullOrBlank()) {
-                Surface(
-                    color = CalmAmberContainer,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, CalmAmber.copy(alpha = 0.5f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("parent_tts_quota_note")
-                ) {
-                    Text(
-                        text = state.ttsQuotaNoteAr,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = DeepNavy,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = apiKeyInput,
-                    onValueChange = { apiKeyInput = it },
-                    label = {
-                        Text(
-                            if (state.settings.hasApiKey) {
-                                "تحديث مفتاح Gemini API"
-                            } else {
-                                "الصق مفتاح Gemini API هنا"
-                            }
-                        )
-                    },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("settings_api_key_input")
-                )
-                OutlinedButton(
-                    onClick = {
-                        val clip = clipboardManager.getText()?.text?.trim().orEmpty()
-                        if (clip.isNotEmpty()) {
-                            apiKeyInput = clip
-                        }
-                    }
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.ContentPaste,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("لصق")
-                }
-            }
-
-            Button(
-                onClick = {
-                    val keyToUse = apiKeyInput
-                    apiKeyInput = ""
-                    onActivateAiOnboarding(keyToUse, currentEditedConfig)
-                },
-                enabled = !state.isTestingConnection && (apiKeyInput.isNotBlank() || state.settings.hasApiKey),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("activate_ai_flow_button")
-            ) {
-                if (state.isTestingConnection) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        color = WarmSurface,
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("جارٍ اختبار الاتصال والتفعيل…")
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("تفعيل الذكاء الاصطناعي واختبار الاتصال")
-                }
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        onSaveApiKey(apiKeyInput)
-                        apiKeyInput = ""
-                    },
-                    enabled = apiKeyInput.isNotBlank()
-                ) {
-                    Text("حفظ المفتاح فقط")
-                }
-                OutlinedButton(
-                    onClick = { onTestConnection(currentEditedConfig) },
-                    enabled = !state.isTestingConnection && state.settings.hasApiKey,
-                    modifier = Modifier.testTag("test_connection_button")
-                ) {
-                    Text("اختبار الاتصال")
-                }
-                if (state.settings.hasApiKey) {
-                    TextButton(onClick = { onSaveApiKey("") }) {
-                        Text("حذف المفتاح", color = CorrectionRed)
-                    }
-                }
-            }
-
-            if (state.connectionTestResults.isNotEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("connection_test_results"),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    state.connectionTestResults.forEach { res ->
-                        Surface(
-                            color = if (res.isWorking) WarmOffWhite else CorrectionRedContainer,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (res.isWorking) CalmGreen.copy(alpha = 0.4f) else CorrectionRed.copy(alpha = 0.4f)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    val displayProbeId = if (GeminiModelsConfig.isAutoFastFlash(res.modelId)) {
-                                        res.actualModelId.takeIf { it.isNotBlank() && !GeminiModelsConfig.isAutoFastFlash(it) }
-                                            ?: GeminiModelsConfig.displayModelLabel(res.modelId)
-                                    } else {
-                                        res.modelId
-                                    }
-                                    Text(
-                                        text = displayProbeId,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = DeepNavy
-                                    )
-                                    if (res.isWorking) {
-                                        Text(
-                                            text = if (res.didFallback) {
-                                                "✓ يعمل (${res.actualModelId})"
-                                            } else {
-                                                "✓ يعمل"
-                                            },
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = CalmGreen,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                                if (res.isWorking && res.didFallback) {
-                                    Text(
-                                        text = "النموذج المُستخدم فعليًا: ${res.actualModelId} (بديل تلقائي عن ${res.modelId})",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = LearnerBlue
-                                    )
-                                }
-                                if (!res.isWorking && !res.errorAr.isNullOrBlank()) {
-                                    Text(
-                                        text = res.errorAr,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = CorrectionRed
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    ParentAiSettingsCard(
+        state = state,
+        highlightAiOnboarding = highlightAiOnboarding,
+        onToggleAi = onToggleAi,
+        onToggleChildDataConsent = onToggleChildDataConsent,
+        onSaveAndEnable = onSaveAndEnable
+    )
 
     // Listening Engine Selection
     Card(
@@ -1299,144 +899,6 @@ private fun ParentSettingsContent(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MutedNavy
             )
-        }
-    }
-
-    // Editable Gemini Model IDs
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = WarmSurface),
-        border = BorderStroke(1.dp, WarmBorder)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showModelsSection = !showModelsSection },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("إعدادات نماذج Gemini", style = MaterialTheme.typography.titleMedium, color = DeepNavy)
-                Icon(
-                    imageVector = if (showModelsSection) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    contentDescription = null
-                )
-            }
-            if (state.resolvedModels.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    color = LearnerBlueContainer.copy(alpha = 0.5f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("parent_actual_models_banner")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = "النماذج المُستخدمة فعليًا:",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = LearnerBlue,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        state.resolvedModels.forEach { usage ->
-                            val line = when {
-                                usage.didFallback ->
-                                    "• ${usage.roleLabelAr}: ${usage.actualModel} (بديل تلقائي عن ${usage.configuredModel})"
-                                GeminiModelsConfig.isAutoFastFlash(usage.configuredModel) ->
-                                    "• ${usage.roleLabelAr}: ${usage.actualModel} (تلقائي)"
-                                else ->
-                                    "• ${usage.roleLabelAr}: ${usage.actualModel}"
-                            }
-                            Text(
-                                text = line,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = DeepNavy
-                            )
-                        }
-                    }
-                }
-            }
-            if (showModelsSection) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "القيمة «auto» تختار أسرع نموذج Flash مستقر تلقائيًا من قائمة حسابك. اكتب اسم نموذج صريح (مثل gemini-4-hydrogen) فقط إذا رغبت في تحديده يدويًا.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MutedNavy
-                    )
-                    OutlinedTextField(
-                        value = transcriptionModel,
-                        onValueChange = { transcriptionModel = it },
-                        label = { Text("نموذج تفريغ الصوت") },
-                        placeholder = { Text("auto (أسرع Flash)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = coachModel,
-                        onValueChange = { coachModel = it },
-                        label = { Text("نموذج المدرّب الذكي") },
-                        placeholder = { Text("auto (أسرع Flash)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = visionModel,
-                        onValueChange = { visionModel = it },
-                        label = { Text("نموذج قراءة الورق (Vision)") },
-                        placeholder = { Text("auto (أسرع Flash)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = imageModel,
-                        onValueChange = { imageModel = it },
-                        label = { Text("نموذج رسومات القصص") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = ttsModel,
-                        onValueChange = { ttsModel = it },
-                        label = { Text("نموذج النطق الصوتي (TTS)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = ttsVoice,
-                        onValueChange = { ttsVoice = it },
-                        label = { Text("صوت النطق (TTS Voice)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                onSaveModels(currentEditedConfig)
-                            }
-                        ) {
-                            Text("حفظ النماذج")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val def = GeminiModelsConfig()
-                                transcriptionModel = def.transcriptionModel
-                                coachModel = def.coachModel
-                                visionModel = def.visionModel
-                                imageModel = def.imageModel
-                                ttsModel = def.ttsModel
-                                ttsVoice = def.ttsVoice
-                                onSaveModels(def)
-                            }
-                        ) {
-                            Text("الافتراضي")
-                        }
-                    }
-                }
-            }
         }
     }
 

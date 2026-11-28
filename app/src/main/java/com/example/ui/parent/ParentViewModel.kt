@@ -19,7 +19,6 @@ import com.example.data.local.prefs.SettingsDataStore
 import com.example.data.reminder.ReminderNotificationHelper
 import com.example.data.reminder.ReminderScheduler
 import com.example.domain.model.DictationCategory
-import com.example.domain.model.DictationMode
 import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.PracticeDay
 import com.example.domain.model.ReadingListenerDefaultPreference
@@ -77,6 +76,7 @@ data class ParentUiState(
     val notificationPermissionDenied: Boolean = false,
     val statusMessage: String? = null,
     val isTestingConnection: Boolean = false,
+    val aiConnectionMessage: String? = null,
     val connectionTestResults: List<ModelConnectionResult> = emptyList(),
     val resolvedModels: List<ResolvedModelUsage> = emptyList(),
     val ttsQuotaNoteAr: String? = null,
@@ -239,6 +239,7 @@ class ParentViewModel(
             notificationPermissionDenied = aux.notifDenied,
             statusMessage = core.msg,
             isTestingConnection = connTest.isTesting,
+            aiConnectionMessage = connTest.messageAr,
             connectionTestResults = connTest.results,
             resolvedModels = resolvedMap.values.toList(),
             ttsQuotaNoteAr = aux.ttsQuota.activeNoteAr(),
@@ -304,54 +305,46 @@ class ParentViewModel(
         consentPromptRequested.value = false
     }
 
-    fun saveApiKey(rawKey: String) {
-        viewModelScope.launch {
-            settingsDataStore.setApiKey(rawKey)
-            if (rawKey.isNotBlank()) consentPromptRequested.value = true
-            aiProvider.resetTtsQuotaCooldown()
-            connectionTestState.value = ConnectionTestBundle()
-            statusMessage.value = if (rawKey.isBlank()) {
-                "تم مسح مفتاح Gemini وإيقاف الذكاء الاصطناعي."
-            } else {
-                "تم حفظ المفتاح مشفّرًا؛ اضغط «اختبار الاتصال» للتحقق وتفعيل وضع «الاثنان»."
-            }
-        }
-    }
-
-    fun activateAiOnboarding(
-        rawKeyInput: String,
-        config: GeminiModelsConfig = uiState.value.settings.modelsConfig
-    ) {
+    fun activateAiOnboarding(rawKeyInput: String) {
         if (connectionTestState.value.isTesting) return
-        connectionTestState.value = ConnectionTestBundle(isTesting = true, results = emptyList())
+        connectionTestState.value = ConnectionTestBundle(isTesting = true)
         viewModelScope.launch {
-            val trimmed = rawKeyInput.trim()
-            if (trimmed.isNotEmpty()) {
-                settingsDataStore.setApiKey(trimmed)
-                aiProvider.resetTtsQuotaCooldown()
-            }
-            val results = runConnectionProbesSafely(config)
-            connectionTestState.value = ConnectionTestBundle(isTesting = false, results = results)
-            if (isConnectionSufficient(results, config)) {
-                settingsDataStore.activateAiAndBothMode()
-                consentPromptRequested.value = true
-                statusMessage.value = "تم تفعيل الذكاء الاصطناعي وضبط الاستماع على وضع «الاثنان» تلقائيًا."
-            } else {
-                statusMessage.value = "تعذّر تفعيل الذكاء الاصطناعي؛ تحقّق من صحة المفتاح والاتصال بالإنترنت."
-            }
-        }
-    }
-
-    fun testConnection(config: GeminiModelsConfig = uiState.value.settings.modelsConfig) {
-        if (connectionTestState.value.isTesting) return
-        connectionTestState.value = ConnectionTestBundle(isTesting = true, results = emptyList())
-        viewModelScope.launch {
-            val results = runConnectionProbesSafely(config)
-            connectionTestState.value = ConnectionTestBundle(isTesting = false, results = results)
-            if (isConnectionSufficient(results, config)) {
-                settingsDataStore.activateAiAndBothMode()
-                consentPromptRequested.value = true
-                statusMessage.value = "نجح الاتصال! تم تفعيل الذكاء الاصطناعي وضبط الاستماع على وضع «الاثنان»."
+            try {
+                // Freeze the current effective mode before setApiKey's first-key default
+                // can select BOTH. Later connection success only enables AI.
+                val currentMode = settingsDataStore.settingsFlow.first().engineMode
+                settingsDataStore.setEngineMode(currentMode)
+                val trimmed = rawKeyInput.trim()
+                if (trimmed.isNotEmpty()) {
+                    settingsDataStore.setApiKey(trimmed)
+                    aiProvider.resetTtsQuotaCooldown()
+                }
+                val settings = settingsDataStore.settingsFlow.first()
+                if (!settings.hasApiKey) {
+                    connectionTestState.value = ConnectionTestBundle(
+                        messageAr = "لم يُحفظ المفتاح. أعد لصقه وحاول مرة أخرى."
+                    )
+                    return@launch
+                }
+                val results = runConnectionProbesSafely(settings.modelsConfig)
+                val working = isConnectionSufficient(results, settings.modelsConfig)
+                if (working) {
+                    // No explicit-choice flag exists: preserve the parent's current engine mode.
+                    settingsDataStore.setAiEnabled(true)
+                    settingsDataStore.dismissAiHint()
+                    consentPromptRequested.value = true
+                }
+                connectionTestState.value = ConnectionTestBundle(
+                    results = results,
+                    messageAr = if (working) "✓ المفتاح شغّال"
+                        else "تعذّر الاتصال الآن. تحقّق من المفتاح والإنترنت ثم حاول مرة أخرى."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                connectionTestState.value = ConnectionTestBundle(
+                    messageAr = "تعذّر حفظ المفتاح أو الاتصال الآن. حاول مرة أخرى."
+                )
             }
         }
     }
@@ -446,13 +439,6 @@ class ParentViewModel(
     fun setStoryTextSize(sizeSp: Float) {
         viewModelScope.launch {
             settingsDataStore.setStoryTextSizeSp(sizeSp)
-        }
-    }
-
-    fun saveModelsConfig(config: GeminiModelsConfig) {
-        viewModelScope.launch {
-            settingsDataStore.setModelsConfig(config)
-            statusMessage.value = "تم تحديث أسماء نماذج Gemini."
         }
     }
 
@@ -660,12 +646,6 @@ class ParentViewModel(
         }
     }
 
-    fun setAdvancedDictationEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsDataStore.setAdvancedDictationEnabled(enabled)
-        }
-    }
-
     fun setKeepDiagnosticRecordings(keep: Boolean) {
         viewModelScope.launch {
             settingsDataStore.setKeepDiagnosticRecordings(keep)
@@ -773,7 +753,8 @@ class ParentViewModel(
 
     private data class ConnectionTestBundle(
         val isTesting: Boolean = false,
-        val results: List<ModelConnectionResult> = emptyList()
+        val results: List<ModelConnectionResult> = emptyList(),
+        val messageAr: String? = null
     )
 
     private data class SmartSummaryBundle(

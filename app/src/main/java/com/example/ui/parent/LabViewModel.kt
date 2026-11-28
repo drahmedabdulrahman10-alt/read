@@ -65,6 +65,8 @@ data class LabAttemptUi(
 
 data class LabUiState(
     val diagnostics: LabDiagnosticsUi = LabDiagnosticsUi(),
+    val modelsConfig: GeminiModelsConfig = GeminiModelsConfig(),
+    val resolvedModels: List<ResolvedModelUsage> = emptyList(),
     val attempts: List<LabAttemptUi> = emptyList(),
     val playingFileName: String? = null,
     val keepDiagnosticRecordings: Boolean = false,
@@ -111,6 +113,8 @@ class LabViewModel(
         geminiDiagState
     ) { rows, playing, msg, inputs, (runningDiag, diagReport) ->
         LabUiState(
+            modelsConfig = inputs.settings.modelsConfig,
+            resolvedModels = inputs.resolvedModels.values.toList(),
             diagnostics = buildDiagnosticsUi(
                 settings = inputs.settings,
                 ttsDiag = inputs.ttsDiag,
@@ -203,6 +207,13 @@ class LabViewModel(
             } finally {
                 geminiDiagState.value = false to report
             }
+        }
+    }
+
+    fun saveModelsConfig(config: GeminiModelsConfig) {
+        viewModelScope.launch {
+            settingsDataStore.setModelsConfig(config)
+            statusMessage.value = "تم حفظ إعدادات الموديلات."
         }
     }
 

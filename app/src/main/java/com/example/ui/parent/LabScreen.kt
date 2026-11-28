@@ -124,6 +124,13 @@ fun LabScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                item(key = "lab_models_settings") {
+                    LabModelsSettingsCard(
+                        modelsConfig = state.modelsConfig,
+                        resolvedModels = state.resolvedModels,
+                        onSaveModels = viewModel::saveModelsConfig
+                    )
+                }
                 item(key = "lab_diagnostics") {
                     LabDiagnosticsCard(
                         diagnostics = state.diagnostics,
