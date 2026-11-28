@@ -22,10 +22,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EditNote
-import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.Button
@@ -89,7 +90,8 @@ fun HomeScreen(
     viewModel: HomeViewModel,
     onOpenReading: (String, Int) -> Unit,
     onOpenDictation: (String, DictationMode, DictationInputMethod) -> Unit,
-    onOpenParent: (Boolean) -> Unit
+    onOpenParent: (Boolean) -> Unit,
+    onStartWarmup: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -147,7 +149,10 @@ fun HomeScreen(
                     DailyGoalBanner(
                         todayRounds = state.todayRounds,
                         goalRounds = state.dailyGoalRounds,
-                        streakDays = state.streakDays
+                        totalRoundsBank = state.totalRoundsBank,
+                        weeklyPracticedDays = state.weeklyPracticedDays,
+                        weeklyTargetDays = state.weeklyTargetDays,
+                        onStartWarmup = onStartWarmup
                     )
                 }
 
@@ -178,16 +183,21 @@ fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DailyGoalBanner(
     todayRounds: Int,
     goalRounds: Int,
-    streakDays: Int
+    totalRoundsBank: Int,
+    weeklyPracticedDays: Int,
+    weeklyTargetDays: Int,
+    onStartWarmup: () -> Unit
 ) {
     val effectiveGoal = goalRounds.coerceAtLeast(1)
     val goalMet = todayRounds >= effectiveGoal
     val progress = (todayRounds.toFloat() / effectiveGoal).coerceIn(0f, 1f)
     val accentColor = if (goalMet) CalmGreen else LearnerBlue
+    val weeklyMet = weeklyTargetDays > 0 && weeklyPracticedDays >= weeklyTargetDays
 
     Card(
         modifier = Modifier
@@ -238,7 +248,7 @@ private fun DailyGoalBanner(
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = "اليوم: $todayRounds من $effectiveGoal جولات",
@@ -258,35 +268,91 @@ private fun DailyGoalBanner(
                         trackColor = WarmSurfaceVariant
                     )
 
-                    Surface(
-                        color = if (streakDays > 0) CalmAmberContainer else WarmSurfaceVariant,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (streakDays > 0) CalmAmber.copy(alpha = 0.35f) else WarmBorder
-                        ),
-                        modifier = Modifier.testTag("home_streak_badge")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        Surface(
+                            color = CalmAmberContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, CalmAmber.copy(alpha = 0.35f)),
+                            modifier = Modifier.testTag("home_rounds_bank_badge")
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.LocalFireDepartment,
-                                contentDescription = null,
-                                tint = if (streakDays > 0) CalmAmber else MutedNavy,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = PracticeGoalLogic.formatStreakLabelAr(streakDays),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (streakDays > 0) CalmAmber else MutedNavy,
-                                fontWeight = FontWeight.Medium
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = CalmAmber,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = PracticeGoalLogic.formatRoundsBankLabelAr(totalRoundsBank),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = DeepNavy,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = if (weeklyMet) CalmGreenContainer else LearnerBlueContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (weeklyMet) CalmGreen.copy(alpha = 0.35f) else LearnerBlue.copy(alpha = 0.3f)
+                            ),
+                            modifier = Modifier.testTag("home_weekly_target_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (weeklyMet) Icons.Filled.CheckCircle else Icons.Outlined.Timer,
+                                    contentDescription = null,
+                                    tint = if (weeklyMet) CalmGreen else LearnerBlue,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = PracticeGoalLogic.formatWeeklyPracticeLabelAr(
+                                        practicedDays = weeklyPracticedDays,
+                                        targetDays = weeklyTargetDays
+                                    ),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (weeklyMet) CalmGreen else LearnerBlue,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
+            }
+
+            Button(
+                onClick = onStartWarmup,
+                colors = ButtonDefaults.buttonColors(containerColor = LearnerBlue),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("home_warmup_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "إحماء في دقيقة",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
             }
 
             if (goalMet) {
@@ -318,7 +384,7 @@ private fun DailyGoalBanner(
                 }
             } else {
                 Text(
-                    text = "كل جولة 3–4 دقائق فقط: 3 جمل قراءة + كلمتا إملاء.",
+                    text = "ابدأ بإحماء سريع 3 كلمات، أو ادخل جولة قصيرة (3–4 دقايق بس).",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MutedNavy
                 )

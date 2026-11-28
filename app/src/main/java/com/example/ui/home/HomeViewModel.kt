@@ -10,10 +10,10 @@ import com.example.data.local.prefs.SettingsDataStore
 import com.example.domain.model.DictationMode
 import com.example.domain.model.GeminiModelsConfig
 import com.example.domain.model.MasteryConfig
+import com.example.domain.model.PracticeDay
 import com.example.domain.model.StoryText
 import com.example.domain.practice.PracticeGoalLogic
 import com.example.domain.progress.LevelProgressLogic
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -27,7 +27,9 @@ data class HomeUiState(
     val unlockedLevels: Set<Int> = setOf(1),
     val todayRounds: Int = 0,
     val dailyGoalRounds: Int = MasteryConfig.DAILY_GOAL_ROUNDS_DEFAULT,
-    val streakDays: Int = 0,
+    val totalRoundsBank: Int = 0,
+    val weeklyPracticedDays: Int = 0,
+    val weeklyTargetDays: Int = PracticeDay.ALL_DAYS.size,
     val imageModel: String = GeminiModelsConfig().imageModel
 )
 
@@ -51,17 +53,18 @@ class HomeViewModel(
         repository.observeProgressMap(),
         repository.observeUnlockedLevels(),
         repository.observeDailyRoundsMap(),
+        repository.observeDailyPracticeEntities(),
         settingsDataStore.settingsFlow
-    ) { progressMap, unlockedLevels, dailyRoundsMap, settings ->
+    ) { progressMap, unlockedLevels, dailyRoundsMap, dailyEntities, settings ->
         // Stories the parent hid never reach the child's home screen.
         val grouped = repository.allTexts.groupBy { it.level }
             .mapValues { (_, stories) -> LevelProgressLogic.visibleStories(stories, settings.hiddenStoryIds) }
         val todayIso = repository.currentDateIso()
         val todayRounds = dailyRoundsMap[todayIso] ?: 0
-        val streak = PracticeGoalLogic.calculateForgivingPracticeStreak(
+        val totalRoundsBank = PracticeGoalLogic.calculateTotalRoundsBank(dailyEntities)
+        val weeklyProgress = PracticeGoalLogic.calculateWeeklyPracticeProgress(
             todayIso = todayIso,
-            valueByDate = dailyRoundsMap,
-            goalValue = settings.dailyGoalRounds,
+            entities = dailyEntities,
             practiceDays = settings.practiceDays
         )
         HomeUiState(
@@ -72,7 +75,9 @@ class HomeViewModel(
             unlockedLevels = unlockedLevels,
             todayRounds = todayRounds,
             dailyGoalRounds = settings.dailyGoalRounds,
-            streakDays = streak,
+            totalRoundsBank = totalRoundsBank,
+            weeklyPracticedDays = weeklyProgress.practicedDays,
+            weeklyTargetDays = weeklyProgress.targetDays,
             imageModel = settings.modelsConfig.imageModel
         )
     }.stateIn(

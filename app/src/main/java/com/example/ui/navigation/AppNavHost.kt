@@ -21,9 +21,12 @@ import com.example.ui.parent.ParentAreaScreen
 import com.example.ui.parent.ParentViewModel
 import com.example.ui.reading.ReadingSessionScreen
 import com.example.ui.reading.ReadingViewModel
+import com.example.ui.warmup.WarmupScreen
+import com.example.ui.warmup.WarmupViewModel
 
 object Routes {
     const val HOME = "home"
+    const val WARMUP = "warmup"
     const val READING = "reading/{textId}?round={round}"
     const val DICTATION = "dictation/{textId}/{mode}/{method}"
     const val PARENT = "parent?aiSetup={aiSetup}"
@@ -62,6 +65,28 @@ fun AppNavHost(container: AppContainer) {
                 },
                 onOpenParent = { openAiSetup ->
                     navController.navigate(Routes.parent(openAiSetup))
+                },
+                onStartWarmup = {
+                    navController.navigate(Routes.WARMUP)
+                }
+            )
+        }
+
+        composable(Routes.WARMUP) {
+            val vm: WarmupViewModel = viewModel(
+                factory = WarmupViewModel.Factory(
+                    repository = container.repository,
+                    settingsDataStore = container.settingsDataStore,
+                    wordSpeaker = container.wordSpeaker
+                )
+            )
+            WarmupScreen(
+                viewModel = vm,
+                onBackHome = { navController.popBackStack() },
+                onOpenNextRound = { textId, roundIndex ->
+                    navController.navigate(Routes.reading(textId, roundIndex)) {
+                        popUpTo(Routes.HOME)
+                    }
                 }
             )
         }

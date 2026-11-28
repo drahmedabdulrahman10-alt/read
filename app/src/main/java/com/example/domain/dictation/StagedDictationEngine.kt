@@ -30,13 +30,29 @@ data class DictationTargetWord(
     val correctSegment: String,
     val stage1Options: List<String>,
     val stage2CanonicalTiles: List<String>,
-    val stage2ShuffledTiles: List<String>
+    val stage2ShuffledTiles: List<String>,
+    val stage2ShuffledDisplayTiles: List<String> = emptyList()
 )
 
 object StagedDictationEngine {
+    const val TATWEEL_CHAR: Char = '\u0640'
+    const val TATWEEL: String = "ـ"
+
+    val NON_CONNECTING_LETTERS: Set<Char> = setOf(
+        'ا', 'أ', 'إ', 'آ', 'ٱ',
+        'د', 'ذ', 'ر', 'ز',
+        'و', 'ؤ',
+        'ة', 'ى',
+        'ء'
+    )
+
     private val SUN_LETTERS = setOf('ت', 'ث', 'د', 'ذ', 'ر', 'ز', 'س', 'ش', 'ص', 'ض', 'ط', 'ظ', 'ل', 'ن')
     private val LONG_VOWELS = setOf('ا', 'و', 'ي')
+    private val MADD_LETTERS = setOf('ا', 'و', 'ي', 'ى')
     private val HAMZA_ONLY = setOf('أ', 'إ', 'آ', 'ء', 'ؤ', 'ئ')
+    private val SHORT_VOWEL_AND_TANWEEN_MARKS = setOf(
+        '\u064B', '\u064C', '\u064D', '\u064E', '\u064F', '\u0650', '\u0670'
+    )
     private val TASHKEEL_SET = setOf(
         '\u064B', '\u064C', '\u064D', '\u064E', '\u064F', '\u0650', '\u0651', '\u0652', '\u0670'
     )
@@ -136,7 +152,10 @@ object StagedDictationEngine {
                 val (raw, clean) = rawAndClean
                 val options = normalizeStage1Options(match.correctSegment, match.rawOptions, clean)
                 val canonicalTiles = buildSyllableTiles(raw, clean)
-                val shuffledTiles = shuffleTilesDeterministically(canonicalTiles, clean)
+                val canonicalDisplayTiles = formatTilesWithTatweel(canonicalTiles)
+                val shuffledIndices = shuffleTileIndicesDeterministically(canonicalTiles, clean)
+                val shuffledTiles = shuffledIndices.map { canonicalTiles[it] }
+                val shuffledDisplayTiles = shuffledIndices.map { canonicalDisplayTiles[it] }
                 DictationTargetWord(
                     sentenceIndex = sentenceIndex,
                     sentenceText = sentenceText,
@@ -149,7 +168,8 @@ object StagedDictationEngine {
                     correctSegment = match.correctSegment,
                     stage1Options = options,
                     stage2CanonicalTiles = canonicalTiles,
-                    stage2ShuffledTiles = shuffledTiles
+                    stage2ShuffledTiles = shuffledTiles,
+                    stage2ShuffledDisplayTiles = shuffledDisplayTiles
                 )
             }
     }
@@ -459,58 +479,216 @@ object StagedDictationEngine {
         return unique.toList().shuffled(Random(seedWord.hashCode()))
     }
 
+    private data class LetterCluster(
+        val letter: Char,
+        val diacritics: String
+    ) {
+        val raw: String get() = "$letter$diacritics"
+        val hasShortVowel: Boolean
+            get() = letter == 'آ' || diacritics.any { it in SHORT_VOWEL_AND_TANWEEN_MARKS }
+        val hasSukun: Boolean
+            get() = diacritics.contains('\u0652')
+        val hasShadda: Boolean
+            get() = diacritics.contains('\u0651')
+        val isBare: Boolean
+            get() = diacritics.isEmpty()
+    }
+
+    private fun isDiacriticMark(ch: Char): Boolean =
+        ch in '\u064B'..'\u065F' || ch == '\u0670' || ch in '\u06D6'..'\u06ED'
+
+    private fun isArabicBaseLetter(ch: Char): Boolean =
+        !isDiacriticMark(ch) && ch != TATWEEL_CHAR && !ch.isWhitespace() &&
+            (ch in '\u0621'..'\u064A' || ch in '\u0671'..'\u06D3')
+
     /**
-     * Splits [cleanWord] into 2-5 natural RTL Arabic syllable / letter-group tiles whose
-     * concatenation equals [cleanWord].
+     * Pure helper: true when [letter] connects forward (to the left in RTL) to a following letter.
+     * Non-connecting letters: ا أ إ آ د ذ ر ز و ؤ ة ى and ء.
      */
-    internal fun buildSyllableTiles(rawWord: String, cleanWord: String): List<String> {
-        if (cleanWord.length <= 2) {
-            return cleanWord.map { it.toString() }
+    fun isConnectingLetter(letter: Char): Boolean {
+        return isArabicBaseLetter(letter) && letter !in NON_CONNECTING_LETTERS
+    }
+
+    /**
+     * True when [letter] can accept a right-hand join from a preceding connecting letter.
+     * All standard Arabic letters except standalone hamza ('ء') join on their right side.
+     */
+    fun canAcceptConnectionFromPrevious(letter: Char): Boolean {
+        return isArabicBaseLetter(letter) && letter != 'ء'
+    }
+
+    /**
+     * Pure helper deciding whether two adjacent tiles' boundary letters connect in Arabic script.
+     */
+    fun shouldJoinAcrossBoundary(prevLastLetter: Char?, nextFirstLetter: Char?): Boolean {
+        if (prevLastLetter == null || nextFirstLetter == null) return false
+        return isConnectingLetter(prevLastLetter) && canAcceptConnectionFromPrevious(nextFirstLetter)
+    }
+
+    fun firstBaseLetter(text: String): Char? = text.firstOrNull { isArabicBaseLetter(it) }
+
+    fun lastBaseLetter(text: String): Char? = text.lastOrNull { isArabicBaseLetter(it) }
+
+    /**
+     * Formats canonical RTL syllable tiles with tatweel ("ـ") so each tile shows its real
+     * initial/medial/final connecting letter forms:
+     * - appends "ـ" when a tile's last letter connects to the next tile's first letter;
+     * - prepends "ـ" when the previous tile's last letter connects to this tile's first letter.
+     */
+    fun formatTilesWithTatweel(canonicalTiles: List<String>): List<String> {
+        if (canonicalTiles.isEmpty()) return emptyList()
+        return canonicalTiles.mapIndexed { index, tile ->
+            val stripped = tile.replace(TATWEEL, "")
+            if (stripped.isEmpty()) {
+                ""
+            } else {
+                val firstLetter = firstBaseLetter(stripped)
+                val lastLetter = lastBaseLetter(stripped)
+                val prevLast = if (index > 0) lastBaseLetter(canonicalTiles[index - 1]) else null
+                val nextFirst = if (index < canonicalTiles.lastIndex) firstBaseLetter(canonicalTiles[index + 1]) else null
+                val prefix = if (shouldJoinAcrossBoundary(prevLast, firstLetter)) TATWEEL else ""
+                val suffix = if (shouldJoinAcrossBoundary(lastLetter, nextFirst)) TATWEEL else ""
+                "$prefix$stripped$suffix"
+            }
         }
-        if (cleanWord.length == 3) {
-            return listOf(cleanWord.substring(0, 2), cleanWord.substring(2))
+    }
+
+    /**
+     * Splits [rawWord] into real Arabic syllables while preserving original diacritics for display.
+     * - Vowelled words: syllable = consonant + short vowel (fatha/damma/kasra/tanween, optional shadda),
+     *   optionally + long vowel (ا/و/ي/ى) and/or sakin consonant (sukun or pausal final coda).
+     *   Definite article "ال" stays its own tile; ة/ـة attaches to the previous syllable.
+     * - Unvowelled words: deterministic CV-ish fallback that never produces single-letter tiles
+     *   unless the word has <= 2 letters.
+     */
+    fun buildSyllableTiles(
+        rawWord: String,
+        cleanWord: String = ArabicTextUtils.stripTashkeelKeepSpaces(rawWord)
+    ): List<String> {
+        val sanitizedRaw = ArabicTextUtils.cleanWordForSpeech(rawWord).replace(Regex("\\s+"), "")
+        val source = sanitizedRaw.ifEmpty { ArabicTextUtils.stripTashkeelKeepSpaces(cleanWord) }
+        if (source.isEmpty()) return emptyList()
+
+        val clusters = parseLetterClusters(source)
+        if (clusters.isEmpty()) return emptyList()
+        if (clusters.size <= 2) {
+            return clusters.map { it.raw }
         }
 
+        val hasAlPrefix = clusters.size >= 3 && clusters[0].letter == 'ا' && clusters[1].letter == 'ل'
+        val stem = if (hasAlPrefix) clusters.subList(2, clusters.size) else clusters
+        val core = stem.filter { it.letter !in MADD_LETTERS && it.letter != 'ة' }.ifEmpty { stem }
+        val markedCore = core.count { it.hasShortVowel || it.hasSukun }
+        val isVowelled = stem.any { it.hasShortVowel } && markedCore * 2 >= core.size
+
+        val tiles = if (isVowelled) {
+            splitVowelledClusters(clusters, hasAlPrefix)
+        } else {
+            splitUnvowelledClusters(clusters)
+        }
+
+        return tiles.filter { it.isNotEmpty() }
+    }
+
+    private fun parseLetterClusters(source: String): List<LetterCluster> {
+        val clusters = mutableListOf<LetterCluster>()
+        var leadingMarks = StringBuilder()
+        for (ch in source) {
+            if (isDiacriticMark(ch)) {
+                if (clusters.isEmpty()) {
+                    leadingMarks.append(ch)
+                } else {
+                    val prev = clusters.removeAt(clusters.lastIndex)
+                    clusters.add(prev.copy(diacritics = prev.diacritics + ch))
+                }
+            } else if (!ch.isWhitespace() && ch != TATWEEL_CHAR) {
+                val initMarks = if (leadingMarks.isNotEmpty()) {
+                    val m = leadingMarks.toString()
+                    leadingMarks = StringBuilder()
+                    m
+                } else {
+                    ""
+                }
+                clusters.add(LetterCluster(letter = ch, diacritics = initMarks))
+            }
+        }
+        return clusters
+    }
+
+    private fun joinClusters(clusters: List<LetterCluster>, start: Int, endExclusive: Int): String {
+        val sb = StringBuilder()
+        for (i in start until endExclusive) {
+            sb.append(clusters[i].raw)
+        }
+        return sb.toString()
+    }
+
+    private fun splitVowelledClusters(
+        clusters: List<LetterCluster>,
+        hasAlPrefix: Boolean
+    ): List<String> {
         val tiles = mutableListOf<String>()
         var idx = 0
-
-        // Keep definite article "ال" together as first tile
-        if (cleanWord.startsWith("ال") && cleanWord.length >= 4) {
-            tiles.add("ال")
+        if (hasAlPrefix) {
+            tiles.add(joinClusters(clusters, 0, 2))
             idx = 2
         }
 
-        while (idx < cleanWord.length) {
-            val remaining = cleanWord.length - idx
-            when {
-                remaining <= 2 -> {
-                    tiles.add(cleanWord.substring(idx))
-                    idx = cleanWord.length
-                }
-                remaining == 3 -> {
-                    // Check if last char is feminine ta/ha or long vowel pair
-                    if (cleanWord[idx + 1] in LONG_VOWELS) {
-                        tiles.add(cleanWord.substring(idx, idx + 2))
-                        tiles.add(cleanWord.substring(idx + 2))
-                    } else {
-                        tiles.add(cleanWord.substring(idx, idx + 2))
-                        tiles.add(cleanWord.substring(idx + 2))
+        while (idx < clusters.size) {
+            if (clusters[idx].letter == 'ة' && tiles.isNotEmpty()) {
+                tiles[tiles.lastIndex] = tiles.last() + clusters[idx].raw
+                idx++
+                continue
+            }
+
+            val sb = StringBuilder(clusters[idx].raw)
+            var cursor = idx + 1
+
+            // 1. Optional long vowel (ا / و / ي / ى)
+            if (cursor < clusters.size) {
+                val maybeMadd = clusters[cursor]
+                if (maybeMadd.letter in MADD_LETTERS &&
+                    !maybeMadd.hasShortVowel &&
+                    !maybeMadd.hasShadda &&
+                    !maybeMadd.hasSukun
+                ) {
+                    sb.append(maybeMadd.raw)
+                    cursor++
+                    // Silent alif al-jamaa after waw (e.g. لَعِبُوا -> بُوا)
+                    if (maybeMadd.letter == 'و' &&
+                        cursor == clusters.lastIndex &&
+                        clusters[cursor].letter == 'ا' &&
+                        clusters[cursor].isBare
+                    ) {
+                        sb.append(clusters[cursor].raw)
+                        cursor++
                     }
-                    idx = cleanWord.length
-                }
-                cleanWord[idx + 1] in LONG_VOWELS -> {
-                    // Consonant + long vowel stays together as one syllable
-                    tiles.add(cleanWord.substring(idx, idx + 2))
-                    idx += 2
-                }
-                else -> {
-                    tiles.add(cleanWord.substring(idx, idx + 2))
-                    idx += 2
                 }
             }
+
+            // 2. Optional sakin consonant(s) (explicit sukun or pausal unvowelled final consonant)
+            while (cursor < clusters.size) {
+                val coda = clusters[cursor]
+                val isSakinConsonant = coda.hasSukun && !coda.hasShadda && coda.letter != 'ة'
+                val isPausalFinalCoda = cursor == clusters.lastIndex && !coda.hasShortVowel && coda.letter != 'ة'
+                if (isSakinConsonant || isPausalFinalCoda) {
+                    sb.append(coda.raw)
+                    cursor++
+                } else {
+                    break
+                }
+            }
+
+            // 3. ة / ـة attaches to the previous syllable
+            if (cursor < clusters.size && clusters[cursor].letter == 'ة') {
+                sb.append(clusters[cursor].raw)
+                cursor++
+            }
+
+            tiles.add(sb.toString())
+            idx = cursor
         }
 
-        // Keep tile count comfortable (2..5 tiles) for ADHD working memory
         while (tiles.size > 5) {
             val last = tiles.removeAt(tiles.lastIndex)
             tiles[tiles.lastIndex] = tiles.last() + last
@@ -518,13 +696,56 @@ object StagedDictationEngine {
         return tiles
     }
 
-    private fun shuffleTilesDeterministically(tiles: List<String>, seedWord: String): List<String> {
-        if (tiles.size <= 1) return tiles
-        val rng = Random(seedWord.hashCode() * 31 + tiles.size)
-        var shuffled = tiles.shuffled(rng)
-        if (shuffled == tiles && tiles.distinct().size >= 2) {
+    private fun splitUnvowelledClusters(clusters: List<LetterCluster>): List<String> {
+        val n = clusters.size
+        if (n == 0) return emptyList()
+        if (n <= 2) return clusters.map { it.raw }
+        if (n == 3) return listOf(joinClusters(clusters, 0, 3))
+
+        val tiles = mutableListOf<String>()
+        var idx = 0
+
+        // Definite article "ال" gets its own tile when at least 2 letters follow
+        if (clusters[0].letter == 'ا' && clusters[1].letter == 'ل') {
+            tiles.add(joinClusters(clusters, 0, 2))
+            idx = 2
+        }
+
+        while (idx < n) {
+            val remaining = n - idx
+            when {
+                remaining <= 3 -> {
+                    tiles.add(joinClusters(clusters, idx, n))
+                    idx = n
+                }
+                remaining == 4 -> {
+                    tiles.add(joinClusters(clusters, idx, idx + 2))
+                    tiles.add(joinClusters(clusters, idx + 2, n))
+                    idx = n
+                }
+                else -> {
+                    val step = if (clusters[idx + 2].letter in MADD_LETTERS) 3 else 2
+                    tiles.add(joinClusters(clusters, idx, idx + step))
+                    idx += step
+                }
+            }
+        }
+
+        while (tiles.size > 5) {
+            val last = tiles.removeAt(tiles.lastIndex)
+            tiles[tiles.lastIndex] = tiles.last() + last
+        }
+        return tiles
+    }
+
+    private fun shuffleTileIndicesDeterministically(tiles: List<String>, seedWord: String): List<Int> {
+        val indices = tiles.indices.toList()
+        if (indices.size <= 1) return indices
+        val rng = Random(seedWord.hashCode() * 31 + indices.size)
+        var shuffled = indices.shuffled(rng)
+        if (shuffled.map { tiles[it] } == tiles && tiles.distinct().size >= 2) {
             // Rotate by 1 so learner always has to arrange at least one tile
-            shuffled = tiles.drop(1) + tiles.first()
+            shuffled = shuffled.drop(1) + shuffled.first()
         }
         return shuffled
     }

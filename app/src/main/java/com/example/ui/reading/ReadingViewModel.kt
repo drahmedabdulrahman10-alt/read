@@ -263,6 +263,17 @@ class ReadingViewModel(
         }
     }
 
+    fun onMicPermissionChanged(granted: Boolean) {
+        val state = _uiState.value
+        if (
+            granted &&
+            state.activeListenerMode == ReadingListenerMode.HUMAN &&
+            state.listenerModePreselectedDueToMic
+        ) {
+            selectListenerMode(ReadingListenerMode.APP)
+        }
+    }
+
     init {
         val story = repository.getTextById(textId)
         if (story != null) {

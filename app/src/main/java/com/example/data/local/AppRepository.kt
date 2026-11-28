@@ -144,6 +144,9 @@ class AppRepository(
             PracticeGoalLogic.aggregateDailyRounds(rows)
         }
 
+    fun observeDailyPracticeEntities(): Flow<List<DailyPracticeEntity>> =
+        db.dailyPracticeDao().observeAll()
+
     fun observeLast7DaysPractice(): Flow<List<DayPracticeUi>> =
         observeRecentDaysPractice(daysCount = 7)
 

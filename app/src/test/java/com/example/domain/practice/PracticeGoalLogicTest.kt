@@ -364,4 +364,93 @@ class PracticeGoalLogicTest {
         assertEquals(2, rounds["2026-11-17"])
         assertEquals(4, rounds["2026-11-18"])
     }
+
+    @Test
+    fun `total rounds bank sums roundsCompleted only grows and is never negative`() {
+        assertEquals(0, PracticeGoalLogic.calculateTotalRoundsBank(emptyList()))
+        assertEquals("رصيد الجولات: 0", PracticeGoalLogic.formatRoundsBankLabelAr(0))
+        assertEquals("رصيد الجولات: 0", PracticeGoalLogic.formatRoundsBankLabelAr(-5))
+
+        val day1 = listOf(
+            DailyPracticeEntity(dateIso = "2026-11-20", secondsPractised = 240, roundsCompleted = 2),
+            // Warm-up seconds only (0 rounds) must NOT inflate rounds bank
+            DailyPracticeEntity(dateIso = "2026-11-21", secondsPractised = 300, roundsCompleted = 0)
+        )
+        assertEquals(2, PracticeGoalLogic.calculateTotalRoundsBank(day1))
+
+        // Missed days in between do not decrease the bank; new rounds only grow it
+        val afterMorePractice = day1 + listOf(
+            DailyPracticeEntity(dateIso = "2026-11-28", secondsPractised = 420, roundsCompleted = 3)
+        )
+        assertEquals(5, PracticeGoalLogic.calculateTotalRoundsBank(afterMorePractice))
+        assertEquals("رصيد الجولات: 5", PracticeGoalLogic.formatRoundsBankLabelAr(5))
+
+        // Corrupted negative values are clamped to 0 (never negative)
+        val withNegative = listOf(
+            DailyPracticeEntity(dateIso = "2026-11-29", roundsCompleted = -4)
+        )
+        assertEquals(0, PracticeGoalLogic.calculateTotalRoundsBank(withNegative))
+    }
+
+    @Test
+    fun `weekly X of Y respects Saturday to Friday boundaries ignores 0-round days and is never negative`() {
+        // Saturday 2026-11-28 .. Friday 2026-12-04 is one Saturday-start week.
+        // Friday 2026-11-27 belongs to the PREVIOUS week; Saturday 2026-12-05 belongs to the NEXT week.
+        val parentDays = setOf(
+            PracticeDay.SATURDAY,
+            PracticeDay.MONDAY,
+            PracticeDay.WEDNESDAY,
+            PracticeDay.THURSDAY
+        ) // Y = 4
+
+        val roundsByDate = mapOf(
+            "2026-11-27" to 3, // Previous Friday -> outside this week
+            "2026-11-28" to 2, // Saturday -> counted (1)
+            "2026-11-29" to 0, // Sunday with 0 rounds -> NOT counted
+            "2026-11-30" to 1, // Monday -> counted (2)
+            "2026-12-01" to 1, // Tuesday (unscheduled day, flexible!) -> counted (3)
+            "2026-12-04" to 0, // Friday with 0 rounds -> NOT counted
+            "2026-12-05" to 4  // Next Saturday -> outside this week
+        )
+
+        // Evaluated on Saturday 2026-11-28 (still same Sat..Fri week 2026-11-28..2026-12-04)
+        val onSaturday = PracticeGoalLogic.calculateWeeklyPracticeProgress(
+            todayIso = "2026-11-28",
+            roundsByDate = roundsByDate,
+            practiceDays = parentDays
+        )
+        assertEquals(3, onSaturday.practicedDays)
+        assertEquals(4, onSaturday.targetDays)
+        assertEquals(
+            "3 من 4 أيام الأسبوع ده",
+            PracticeGoalLogic.formatWeeklyPracticeLabelAr(onSaturday.practicedDays, onSaturday.targetDays)
+        )
+
+        // Evaluated on Friday 2026-11-27 (previous week 2026-11-21..2026-11-27 -> only Nov 27 had rounds)
+        val prevFriday = PracticeGoalLogic.calculateWeeklyPracticeProgress(
+            todayIso = "2026-11-27",
+            roundsByDate = roundsByDate,
+            practiceDays = parentDays
+        )
+        assertEquals(1, prevFriday.practicedDays)
+        assertEquals(4, prevFriday.targetDays)
+
+        // Never negative on empty settings, negative map entries, or invalid ISO date
+        val negativeAndEmpty = PracticeGoalLogic.calculateWeeklyPracticeProgress(
+            todayIso = "2026-12-02",
+            roundsByDate = mapOf("2026-12-02" to -3),
+            practiceDays = emptySet()
+        )
+        assertEquals(0, negativeAndEmpty.practicedDays)
+        assertEquals(0, negativeAndEmpty.targetDays)
+
+        val invalidDate = PracticeGoalLogic.calculateWeeklyPracticeProgress(
+            todayIso = "invalid",
+            roundsByDate = roundsByDate,
+            practiceDays = parentDays
+        )
+        assertEquals(0, invalidDate.practicedDays)
+        assertEquals(4, invalidDate.targetDays)
+        assertEquals("0 من 0 أيام الأسبوع ده", PracticeGoalLogic.formatWeeklyPracticeLabelAr(-2, -1))
+    }
 }

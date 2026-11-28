@@ -337,65 +337,31 @@ fun StagedDictationPanel(
         // Stage-specific interactive area
         when (state.currentStage) {
             DictationStage.CHOOSE_LETTER -> {
-                val (prefix, suffix) = remember(target) {
-                    StagedDictationEngine.buildStage1MaskedParts(target)
-                }
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = WarmSurface),
-                    border = BorderStroke(1.dp, WarmBorder)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Text(
-                            text = "اختر الحرف الصحيح لإكمال الكلمة:",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MutedNavy
-                        )
-                        Text(
-                            text = "$prefix ___ $suffix".trim(),
-                            fontFamily = StoryArabicFontFamily,
-                            fontSize = 34.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = DeepNavy,
-                            textAlign = TextAlign.Center
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            target.stage1Options.forEach { option ->
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = WarmOffWhite,
-                                    border = BorderStroke(1.5.dp, LearnerBlue.copy(alpha = 0.55f)),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(62.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { onStage1Pick(option) }
-                                        .testTag("stage1_option_$option")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = option,
-                                            fontFamily = StoryArabicFontFamily,
-                                            fontSize = 28.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = LearnerBlue
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                Stage1ChooseLetterCard(
+                    target = target,
+                    onPickOption = onStage1Pick
+                )
             }
 
             DictationStage.ARRANGE_TILES -> {
+                val displayShuffledTiles = remember(target) {
+                    if (target.stage2ShuffledDisplayTiles.size == target.stage2ShuffledTiles.size) {
+                        target.stage2ShuffledDisplayTiles
+                    } else {
+                        val canonicalDisplay = StagedDictationEngine.formatTilesWithTatweel(target.stage2CanonicalTiles)
+                        val remainingPairs = target.stage2CanonicalTiles.zip(canonicalDisplay).toMutableList()
+                        target.stage2ShuffledTiles.map { rawTile ->
+                            val matchIdx = remainingPairs.indexOfFirst { it.first == rawTile }
+                            if (matchIdx >= 0) remainingPairs.removeAt(matchIdx).second else rawTile
+                        }
+                    }
+                }
+                val assembledWord = remember(state.stage2PickedIndices, target.stage2ShuffledTiles) {
+                    state.stage2PickedIndices.joinToString("") { idx ->
+                        target.stage2ShuffledTiles.getOrNull(idx).orEmpty()
+                    }
+                }
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = WarmSurface),
@@ -411,14 +377,14 @@ fun StagedDictationPanel(
                             color = MutedNavy
                         )
 
-                        // Answer tray (RTL FlowRow)
+                        // Continuous joined Arabic word preview + removable picked tiles
                         Surface(
                             color = WarmOffWhite,
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.5.dp, LearnerBlue.copy(alpha = 0.45f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 66.dp)
+                                .heightIn(min = 76.dp)
                         ) {
                             if (state.stage2PickedIndices.isEmpty()) {
                                 Box(
@@ -434,36 +400,55 @@ fun StagedDictationPanel(
                                     )
                                 }
                             } else {
-                                FlowRow(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    state.stage2PickedIndices.forEachIndexed { pos, tileIdx ->
-                                        val tileText = target.stage2ShuffledTiles.getOrNull(tileIdx).orEmpty()
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = LearnerBlueContainer,
-                                            border = BorderStroke(1.5.dp, LearnerBlue),
-                                            modifier = Modifier
-                                                .heightIn(min = 50.dp)
-                                                .widthIn(min = 58.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable { onStage2RemovePicked(pos) }
-                                        ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                    Text(
+                                        text = assembledWord,
+                                        fontFamily = StoryArabicFontFamily,
+                                        fontSize = 36.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = LearnerBlue,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("stage2_assembled_word")
+                                    )
+
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        state.stage2PickedIndices.forEachIndexed { pos, tileIdx ->
+                                            val tileText = displayShuffledTiles.getOrNull(tileIdx)
+                                                ?: target.stage2ShuffledTiles.getOrNull(tileIdx).orEmpty()
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = LearnerBlueContainer,
+                                                border = BorderStroke(1.dp, LearnerBlue.copy(alpha = 0.6f)),
+                                                modifier = Modifier
+                                                    .heightIn(min = 42.dp)
+                                                    .widthIn(min = 50.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onStage2RemovePicked(pos) }
                                             ) {
-                                                Text(
-                                                    text = tileText,
-                                                    fontFamily = StoryArabicFontFamily,
-                                                    fontSize = 24.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = LearnerBlue
-                                                )
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = tileText,
+                                                        fontFamily = StoryArabicFontFamily,
+                                                        fontSize = 21.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = LearnerBlue
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -471,14 +456,15 @@ fun StagedDictationPanel(
                             }
                         }
 
-                        // Available tiles bank
+                        // Available tiles bank (showing connecting tatweel forms)
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            target.stage2ShuffledTiles.forEachIndexed { idx, tile ->
+                            target.stage2ShuffledTiles.forEachIndexed { idx, rawTile ->
                                 val used = idx in state.stage2PickedIndices
+                                val displayTile = displayShuffledTiles.getOrElse(idx) { rawTile }
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = if (used) WarmSurfaceVariant else WarmSurface,
@@ -498,9 +484,9 @@ fun StagedDictationPanel(
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                                     ) {
                                         Text(
-                                            text = tile,
+                                            text = displayTile,
                                             fontFamily = StoryArabicFontFamily,
-                                            fontSize = 25.sp,
+                                            fontSize = 26.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (used) MutedNavy.copy(alpha = 0.4f) else DeepNavy
                                         )
@@ -572,6 +558,70 @@ fun StagedDictationPanel(
                             onSubmit = onStage3Submit,
                             canSubmit = state.stage3Typed.isNotBlank()
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Stage1ChooseLetterCard(
+    target: DictationTargetWord,
+    onPickOption: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val (prefix, suffix) = remember(target) {
+        StagedDictationEngine.buildStage1MaskedParts(target)
+    }
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = WarmSurface),
+        border = BorderStroke(1.dp, WarmBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = "اختر الحرف الصحيح لإكمال الكلمة:",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MutedNavy
+            )
+            Text(
+                text = "$prefix ___ $suffix".trim(),
+                fontFamily = StoryArabicFontFamily,
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Bold,
+                color = DeepNavy,
+                textAlign = TextAlign.Center
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                target.stage1Options.forEach { option ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = WarmOffWhite,
+                        border = BorderStroke(1.5.dp, LearnerBlue.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(62.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onPickOption(option) }
+                            .testTag("stage1_option_$option")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = option,
+                                fontFamily = StoryArabicFontFamily,
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = LearnerBlue
+                            )
+                        }
                     }
                 }
             }

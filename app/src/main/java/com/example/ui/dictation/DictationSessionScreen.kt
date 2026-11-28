@@ -52,7 +52,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -82,8 +81,6 @@ import com.example.ui.theme.CalmAmber
 import com.example.ui.theme.CalmAmberContainer
 import com.example.ui.theme.CalmGreen
 import com.example.ui.theme.CalmGreenContainer
-import com.example.ui.theme.CorrectionRed
-import com.example.ui.theme.CorrectionRedContainer
 import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.LearnerBlue
 import com.example.ui.theme.LearnerBlueContainer
@@ -236,7 +233,7 @@ fun DictationSessionScreen(
                         } else {
                             StagedDictationPanel(
                                 state = state.staged,
-                                textSizeSp = state.settings.storyTextSizeSp,
+                                textSizeSp = state.settings.storyTextSizeSp.coerceAtLeast(20f),
                                 slowMode = state.slowMode,
                                 onSpeakSentence = { viewModel.speakStagedSentence(it) },
                                 onSpeakWord = { viewModel.speakWord(it) },
@@ -315,7 +312,7 @@ private fun ScreenDictationContent(
     }
 
     val sentence = state.sentences.getOrNull(state.currentIndex) ?: return
-    val textSizeSp = state.settings.storyTextSizeSp
+    val textSizeSp = state.settings.storyTextSizeSp.coerceAtLeast(20f)
 
     Text(
         text = "الجملة ${state.currentIndex + 1} من ${state.sentences.size} — ${state.mode.descriptionAr}",
@@ -351,15 +348,36 @@ private fun ScreenDictationContent(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = sentence.text,
-                        fontFamily = StoryArabicFontFamily,
-                        fontSize = textSizeSp.sp,
-                        lineHeight = (textSizeSp * 1.85f).sp,
-                        color = DeepNavy,
-                        modifier = if (state.isObservedReady) Modifier.blur(18.dp) else Modifier
-                    )
-                    if (!state.isObservedReady) {
+                    if (state.isObservedReady) {
+                        Text(
+                            text = "النص مخفي — اكتبه من ذاكرتك 🧠",
+                            fontFamily = StoryArabicFontFamily,
+                            fontSize = textSizeSp.sp,
+                            lineHeight = (textSizeSp * 1.6f).sp,
+                            color = DeepNavy
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            repeat(3) { index ->
+                                Text(
+                                    text = "•",
+                                    color = CalmAmber.copy(alpha = 0.45f + (index * 0.1f)),
+                                    fontSize = 24.sp,
+                                    modifier = Modifier.padding(horizontal = 5.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = sentence.text,
+                            fontFamily = StoryArabicFontFamily,
+                            fontSize = textSizeSp.sp,
+                            lineHeight = (textSizeSp * 1.85f).sp,
+                            color = DeepNavy
+                        )
                         Button(
                             onClick = onObservedReady,
                             modifier = Modifier.testTag("dictation_ready_button")
@@ -423,8 +441,8 @@ private fun ScreenDictationContent(
         label = { Text("اكتب الجملة هنا") },
         textStyle = MaterialTheme.typography.titleLarge.copy(
             fontFamily = StoryArabicFontFamily,
-            fontSize = 24.sp,
-            lineHeight = 40.sp,
+            fontSize = state.settings.storyTextSizeSp.coerceAtLeast(20f).sp,
+            lineHeight = (state.settings.storyTextSizeSp.coerceAtLeast(20f) * 1.65f).sp,
             color = LearnerBlue
         ),
         minLines = 2,
@@ -449,6 +467,7 @@ private fun ScreenDictationContent(
         DictationSentenceResultsCard(
             item = currentChecked,
             speakingWord = state.speakingWord,
+            textSizeSp = state.settings.storyTextSizeSp.coerceAtLeast(20f),
             onTapWord = { wPos, word -> onTapWordInSentence(currentChecked.sentenceIndex, wPos, word) },
             onOverrideWord = { pos -> onOverrideWord(currentChecked.sentenceIndex, pos) }
         )
@@ -470,6 +489,7 @@ private fun ScreenDictationContent(
 private fun DictationSentenceResultsCard(
     item: LoggedDictationItem,
     speakingWord: String?,
+    textSizeSp: Float,
     onTapWord: (Int, String) -> Unit,
     onOverrideWord: (Int) -> Unit
 ) {
@@ -505,7 +525,7 @@ private fun DictationSentenceResultsCard(
                         color = when {
                             isSpeaking -> LearnerBlueContainer
                             res.isCorrect -> CalmGreenContainer
-                            else -> CorrectionRedContainer
+                            else -> CalmAmberContainer
                         },
                         border = if (isSpeaking) BorderStroke(2.dp, LearnerBlue) else null,
                         modifier = Modifier.clickable { onTapWord(res.position, wordToSpeak) }
@@ -513,11 +533,11 @@ private fun DictationSentenceResultsCard(
                         Text(
                             text = wordToSpeak,
                             fontFamily = StoryArabicFontFamily,
-                            fontSize = 22.sp,
+                            fontSize = (textSizeSp + 2f).sp,
                             color = when {
                                 isSpeaking -> LearnerBlue
                                 res.isCorrect -> CalmGreen
-                                else -> CorrectionRed
+                                else -> CalmAmber
                             },
                             fontWeight = if (isSpeaking) FontWeight.Bold else FontWeight.Normal,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -556,6 +576,7 @@ private fun DictationSentenceResultsCard(
                 DictationWordComparisonCard(
                     result = res,
                     isSpeakingExpected = isSpeaking,
+                    textSizeSp = textSizeSp,
                     onHearExpected = { onTapWord(res.position, wordToSpeak) },
                     onOverride = { onOverrideWord(res.position) }
                 )
@@ -568,6 +589,7 @@ private fun DictationSentenceResultsCard(
 private fun DictationWordComparisonCard(
     result: DictationResult,
     isSpeakingExpected: Boolean,
+    textSizeSp: Float,
     onHearExpected: () -> Unit,
     onOverride: () -> Unit
 ) {
@@ -578,7 +600,7 @@ private fun DictationWordComparisonCard(
         ),
         border = BorderStroke(
             if (isSpeakingExpected) 2.dp else 1.dp,
-            if (isSpeakingExpected) LearnerBlue else CorrectionRed.copy(alpha = 0.35f)
+            if (isSpeakingExpected) LearnerBlue else CalmAmber.copy(alpha = 0.5f)
         )
     ) {
         Column(
@@ -600,13 +622,16 @@ private fun DictationWordComparisonCard(
                         Text(
                             text = "— (كلمة ناقصة)",
                             style = MaterialTheme.typography.titleLarge,
-                            color = CorrectionRed
+                            fontFamily = StoryArabicFontFamily,
+                            fontSize = (textSizeSp + 2f).sp,
+                            color = CalmAmber
                         )
                     } else {
                         HighlightedWordText(
                             parts = result.typedHighlights,
                             baseColor = LearnerBlue,
-                            highlightColor = CorrectionRed
+                            highlightColor = CalmAmber,
+                            fontSizeSp = textSizeSp + 2f
                         )
                     }
                 }
@@ -625,20 +650,21 @@ private fun DictationWordComparisonCard(
                     HighlightedWordText(
                         parts = result.expectedHighlights,
                         baseColor = if (isSpeakingExpected) LearnerBlue else DeepNavy,
-                        highlightColor = CalmGreen
+                        highlightColor = CalmGreen,
+                        fontSizeSp = textSizeSp + 2f
                     )
                 }
             }
 
             if (result.category != null) {
                 Surface(
-                    color = CorrectionRedContainer,
+                    color = CalmAmberContainer,
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text(
                         text = result.category.labelAr,
                         style = MaterialTheme.typography.labelLarge,
-                        color = CorrectionRed,
+                        color = CalmAmber,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -669,7 +695,8 @@ private fun DictationWordComparisonCard(
 private fun HighlightedWordText(
     parts: List<CharDiffPart>,
     baseColor: androidx.compose.ui.graphics.Color,
-    highlightColor: androidx.compose.ui.graphics.Color
+    highlightColor: androidx.compose.ui.graphics.Color,
+    fontSizeSp: Float = 24f
 ) {
     val annotated = buildAnnotatedString {
         parts.forEach { part ->
@@ -693,7 +720,7 @@ private fun HighlightedWordText(
     Text(
         text = annotated,
         fontFamily = StoryArabicFontFamily,
-        fontSize = 24.sp
+        fontSize = fontSizeSp.sp
     )
 }
 
@@ -748,6 +775,7 @@ private fun DictationFinalSummary(
         DictationSentenceResultsCard(
             item = item,
             speakingWord = state.speakingWord,
+            textSizeSp = state.settings.storyTextSizeSp.coerceAtLeast(20f),
             onTapWord = { wPos, word -> onTapWordInSentence(item.sentenceIndex, wPos, word) },
             onOverrideWord = { pos -> onOverrideWord(item.sentenceIndex, pos) }
         )
@@ -886,7 +914,7 @@ private fun PaperDictationContent(
                         Text(
                             text = pw.word,
                             fontFamily = StoryArabicFontFamily,
-                            fontSize = (state.settings.storyTextSizeSp + 2f).sp,
+                            fontSize = (state.settings.storyTextSizeSp.coerceAtLeast(20f) + 2f).sp,
                             color = DeepNavy,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                         )

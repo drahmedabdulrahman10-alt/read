@@ -77,6 +77,11 @@ class PracticeSessionAccumulator(
     }
 }
 
+data class WeeklyPracticeProgress(
+    val practicedDays: Int,
+    val targetDays: Int
+)
+
 object PracticeGoalLogic {
 
     /**
@@ -183,6 +188,83 @@ object PracticeGoalLogic {
             roundsByDate[entity.dateIso] = (roundsByDate[entity.dateIso] ?: 0) + rounds
         }
         return roundsByDate
+    }
+
+    /**
+     * "رصيد الجولات": total rounds ever completed across all recorded days
+     * (sum of `daily_practice.roundsCompleted`). Never negative and only grows.
+     */
+    fun calculateTotalRoundsBank(entities: List<DailyPracticeEntity>): Int {
+        if (entities.isEmpty()) return 0
+        return entities.sumOf { it.roundsCompleted.coerceAtLeast(0) }
+    }
+
+    fun aggregateExplicitDailyRounds(
+        entities: List<DailyPracticeEntity>
+    ): Map<String, Int> {
+        if (entities.isEmpty()) return emptyMap()
+        val roundsByDate = mutableMapOf<String, Int>()
+        for (entity in entities) {
+            val rounds = entity.roundsCompleted.coerceAtLeast(0)
+            roundsByDate[entity.dateIso] = (roundsByDate[entity.dateIso] ?: 0) + rounds
+        }
+        return roundsByDate
+    }
+
+    /**
+     * Flexible weekly target for the Saturday-start week (Saturday..Friday, matching [PracticeDay])
+     * containing [todayIso]:
+     * - [WeeklyPracticeProgress.practicedDays] (X): days in this Sat..Fri week with >= 1 round.
+     * - [WeeklyPracticeProgress.targetDays] (Y): number of practice days chosen in [practiceDays].
+     * Never returns negative counts.
+     */
+    fun calculateWeeklyPracticeProgress(
+        todayIso: String,
+        roundsByDate: Map<String, Int>,
+        practiceDays: Set<PracticeDay>
+    ): WeeklyPracticeProgress {
+        val targetDays = practiceDays.size.coerceAtLeast(0)
+        val todayCal = parseIsoDateToCalendar(todayIso)
+            ?: return WeeklyPracticeProgress(practicedDays = 0, targetDays = targetDays)
+
+        val weekCursor = todayCal.clone() as Calendar
+        val dow = weekCursor.get(Calendar.DAY_OF_WEEK)
+        val daysSinceSaturday = (dow - Calendar.SATURDAY + 7) % 7
+        weekCursor.add(Calendar.DAY_OF_YEAR, -daysSinceSaturday)
+
+        var practiced = 0
+        for (offset in 0 until 7) {
+            val iso = formatCalendarToIso(weekCursor)
+            if ((roundsByDate[iso] ?: 0) >= 1) {
+                practiced++
+            }
+            weekCursor.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return WeeklyPracticeProgress(
+            practicedDays = practiced.coerceAtLeast(0),
+            targetDays = targetDays
+        )
+    }
+
+    fun calculateWeeklyPracticeProgress(
+        todayIso: String,
+        entities: List<DailyPracticeEntity>,
+        practiceDays: Set<PracticeDay>
+    ): WeeklyPracticeProgress = calculateWeeklyPracticeProgress(
+        todayIso = todayIso,
+        roundsByDate = aggregateExplicitDailyRounds(entities),
+        practiceDays = practiceDays
+    )
+
+    fun formatRoundsBankLabelAr(totalRounds: Int): String {
+        val safeTotal = totalRounds.coerceAtLeast(0)
+        return "رصيد الجولات: $safeTotal"
+    }
+
+    fun formatWeeklyPracticeLabelAr(practicedDays: Int, targetDays: Int): String {
+        val safePracticed = practicedDays.coerceAtLeast(0)
+        val safeTarget = targetDays.coerceAtLeast(0)
+        return "$safePracticed من $safeTarget أيام الأسبوع ده"
     }
 
     /**

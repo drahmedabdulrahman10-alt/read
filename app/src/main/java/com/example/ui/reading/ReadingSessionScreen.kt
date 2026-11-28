@@ -1,7 +1,13 @@
 package com.example.ui.reading
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -66,6 +72,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,6 +92,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.domain.model.ReadingListenerMode
@@ -102,7 +112,6 @@ import com.example.ui.components.DOWNLOAD_VOICE_ACTION_AR
 import com.example.ui.components.DailySoftCapScreen
 import com.example.ui.components.MovementBreakScreen
 import com.example.ui.components.NO_ARABIC_VOICE_MESSAGE_AR
-import com.example.ui.components.PermissionRationaleCard
 import com.example.ui.components.PracticeSessionLifecycleTracker
 import com.example.ui.components.StoryIllustrationCard
 import com.example.ui.components.TtsArabicNoticeCard
@@ -122,6 +131,32 @@ import com.example.ui.theme.StoryArabicFontFamily
 import com.example.ui.theme.WarmBorder
 import com.example.ui.theme.WarmOffWhite
 import com.example.ui.theme.WarmSurface
+
+internal enum class MicPermissionAction {
+    REQUEST,
+    OPEN_SETTINGS
+}
+
+internal fun micPermissionAction(
+    wasDenied: Boolean,
+    shouldShowRationale: Boolean
+): MicPermissionAction =
+    if (wasDenied && !shouldShowRationale) {
+        MicPermissionAction.OPEN_SETTINGS
+    } else {
+        MicPermissionAction.REQUEST
+    }
+
+private fun Context.findActivity(): Activity? {
+    var current: Context = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        val base = current.baseContext
+        if (base === current) return null
+        current = base
+    }
+    return current as? Activity
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -158,12 +193,37 @@ fun ReadingSessionScreen(
         )
     }
     var micDenied by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, context, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                hasMicPermission = granted
+                if (granted) micDenied = false
+                viewModel.onMicPermissionChanged(granted)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val shouldShowMicRationale = context.findActivity()
+        ?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true
+    val permissionAction = micPermissionAction(
+        wasDenied = micDenied,
+        shouldShowRationale = shouldShowMicRationale
+    )
 
     val micLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasMicPermission = granted
         micDenied = !granted
+        viewModel.onMicPermissionChanged(granted)
     }
 
     if (story != null) {
@@ -326,7 +386,23 @@ fun ReadingSessionScreen(
                             state = state,
                             hasMicPermission = hasMicPermission,
                             micDenied = micDenied,
-                            onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                            permissionButtonLabel = if (permissionAction == MicPermissionAction.OPEN_SETTINGS) {
+                                "افتح الإعدادات"
+                            } else {
+                                "منح الإذن"
+                            },
+                            onRequestMic = {
+                                if (permissionAction == MicPermissionAction.OPEN_SETTINGS) {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                            data = Uri.fromParts("package", context.packageName, null)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                } else {
+                                    micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
                             onSelectListenerMode = { viewModel.selectListenerMode(it) },
                             onOpenListenerModeChooser = { viewModel.openListenerModeChooser() },
                             onToggleReadingRuler = { viewModel.setReadingRulerEnabled(it) },
@@ -1037,6 +1113,7 @@ private fun ReadStepContent(
     state: ReadingUiState,
     hasMicPermission: Boolean,
     micDenied: Boolean,
+    permissionButtonLabel: String,
     onRequestMic: () -> Unit,
     onSelectListenerMode: (ReadingListenerMode) -> Unit,
     onOpenListenerModeChooser: () -> Unit,
@@ -1095,12 +1172,33 @@ private fun ReadStepContent(
     }
 
     if (!hasMicPermission) {
-        PermissionRationaleCard(
-            title = "إذن الميكروفون للقراءة",
-            rationale = stringResource(R.string.mic_permission_rationale),
-            onRequestClick = onRequestMic,
-            testTag = "request_mic_button"
-        )
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, WarmBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "إذن الميكروفون للقراءة",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = DeepNavy
+                )
+                Text(
+                    text = stringResource(R.string.mic_permission_rationale),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MutedNavy
+                )
+                Button(
+                    onClick = onRequestMic,
+                    modifier = Modifier.testTag("request_mic_button")
+                ) {
+                    Text(permissionButtonLabel)
+                }
+            }
+        }
         if (micDenied) {
             Text(
                 text = "يمكنك الاستماع للنص أو منح إذن الميكروفون لاحقًا للتحقق من قراءتك.",
