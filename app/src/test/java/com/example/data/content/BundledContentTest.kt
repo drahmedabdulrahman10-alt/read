@@ -187,6 +187,22 @@ class BundledContentTest {
         val shippedParsed = BundledContent.parseManifest(shippedRawJson)
         assertManifestWordTimingsConsistent(shippedParsed, storiesById)
 
+        // 2b. Every bundled narration clip ships per-word timings (narrator voice on word tap + karaoke)
+        for ((storyId, assets) in shippedParsed) {
+            for (sentenceIdx in assets.sentences.keys) {
+                assertTrue(
+                    "$storyId sentence $sentenceIdx has audio but no word timings",
+                    assets.words.containsKey(sentenceIdx)
+                )
+            }
+            for (dictIdx in assets.dictation.keys) {
+                assertTrue(
+                    "$storyId dictation $dictIdx has audio but no word timings",
+                    assets.dictationWords.containsKey(dictIdx)
+                )
+            }
+        }
+
         // 3. Also verify validator enforces exact token counts & monotonicity when timings ARE present
         val goal = storiesById.getValue("level1_goal")
         val s0Count = ArabicTextUtils.tokenizeSentenceChips(goal.sentences[0].text).size
