@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -283,7 +285,7 @@ fun ReadingSessionScreen(
                         val round = state.activeRound
                         if (round != null) {
                             Text(
-                                text = "الجولة ${round.roundIndex + 1} من ${round.totalRounds} · ${state.roundSentences.size} جمل + كلمتا إملاء",
+                                text = "الجولة ${round.roundIndex + 1} من ${round.totalRounds} · ${arabicSentenceCount(state.roundSentences.size)} + كلمتا إملاء",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MutedNavy
                             )
@@ -466,6 +468,7 @@ fun ReadingSessionScreen(
                             onToggleSpeakComprehension = { itemKey, text, slotIdx ->
                                 viewModel.toggleSpeakComprehension(itemKey, text, slotIdx)
                             },
+                            onRequestCoach = { viewModel.requestCoachFeedback() },
                             onRetryCoach = { viewModel.retryCoachFeedback() },
                             onHumanPassLesson = { viewModel.confirmHumanLessonPass() },
                             onHumanDeferLesson = { viewModel.deferHumanLessonForLater() },
@@ -1106,7 +1109,7 @@ private fun ReadingListenerModeCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun ReadStepContent(
     state: ReadingUiState,
@@ -1136,8 +1139,21 @@ private fun ReadStepContent(
     val currentSentence = state.roundSentences.getOrNull(state.readSentenceIdx) ?: return
     val textSizeSp = state.settings.storyTextSizeSp
     val currentAttempt = state.sentenceAttempts.firstOrNull { it.sentenceId == currentSentence.id }
+    val micReq = remember { BringIntoViewRequester() }
+    val nextButtonReq = remember { BringIntoViewRequester() }
     val attemptedSentenceIds = remember(state.sentenceAttempts) {
         state.sentenceAttempts.map { it.sentenceId }.toSet()
+    }
+
+    LaunchedEffect(state.readSentenceIdx, state.isListening, hasMicPermission) {
+        if (hasMicPermission && currentAttempt == null) {
+            micReq.bringIntoView()
+        }
+    }
+    LaunchedEffect(currentAttempt?.sentenceId, state.isListening, state.isTranscribing) {
+        if (currentAttempt != null && !state.isListening && !state.isTranscribing) {
+            nextButtonReq.bringIntoView()
+        }
     }
 
     ReadingListenerModeCard(
@@ -1325,20 +1341,26 @@ private fun ReadStepContent(
     }
 
     if (hasMicPermission) {
-        MicCaptureControls(
-            isListening = state.isListening,
-            isMicReady = state.isMicReady,
-            micRmsLevel = state.micRmsLevel,
-            isTranscribing = state.isTranscribing,
-            idleLabel = if (currentAttempt != null) {
-                "أعِد قراءة هذه الجملة"
-            } else {
-                "ابدأ القراءة (خذ وقتك)"
-            },
-            onStart = onStartListening,
-            onFinish = onFinishListening,
-            buttonTestTag = "read_mic_toggle_button"
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewRequester(micReq)
+        ) {
+            MicCaptureControls(
+                isListening = state.isListening,
+                isMicReady = state.isMicReady,
+                micRmsLevel = state.micRmsLevel,
+                isTranscribing = state.isTranscribing,
+                idleLabel = if (currentAttempt != null) {
+                    "أعِد قراءة هذه الجملة"
+                } else {
+                    "ابدأ القراءة (خذ وقتك)"
+                },
+                onStart = onStartListening,
+                onFinish = onFinishListening,
+                buttonTestTag = "read_mic_toggle_button"
+            )
+        }
     }
 
     if (currentAttempt != null && !state.isListening && !state.isTranscribing) {
@@ -1425,6 +1447,7 @@ private fun ReadStepContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp)
+                .bringIntoViewRequester(nextButtonReq)
                 .testTag("read_next_sentence_button")
         ) {
             Text(
@@ -1446,7 +1469,7 @@ private fun ReadStepContent(
             onClick = onGoToCorrect,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("عرض كلمات التدريب (${state.sentenceAttempts.size} جمل)")
+            Text("عرض كلمات التدريب (${arabicSentenceCount(state.sentenceAttempts.size)})")
         }
     }
 }
@@ -2093,6 +2116,7 @@ private fun RoundFinishStepContent(
     state: ReadingUiState,
     onSelectAnswer: (Int, Int) -> Unit,
     onToggleSpeakComprehension: (String, String, Int) -> Unit,
+    onRequestCoach: () -> Unit,
     onRetryCoach: () -> Unit,
     onHumanPassLesson: () -> Unit,
     onHumanDeferLesson: () -> Unit,
@@ -2351,9 +2375,7 @@ private fun RoundFinishStepContent(
         }
     }
 
-    if (!isHumanFlow && state.settings.aiEnabled && state.settings.hasApiKey &&
-        (state.isLoadingCoach || !state.coachFeedback.isNullOrBlank() || !state.coachFeedbackError.isNullOrBlank())
-    ) {
+    if (!isHumanFlow && state.settings.aiEnabled && state.settings.hasApiKey) {
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = LearnerBlueContainer.copy(alpha = 0.55f)),
@@ -2388,6 +2410,8 @@ private fun RoundFinishStepContent(
                         )
                         OutlinedButton(onClick = onRetryCoach) { Text("أعِد المحاولة") }
                     }
+                } else {
+                    RoundCoachNoteRequestButton(onClick = onRequestCoach)
                 }
             }
         }

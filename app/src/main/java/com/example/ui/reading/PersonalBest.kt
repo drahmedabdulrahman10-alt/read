@@ -122,6 +122,32 @@ internal fun TeacherNoteRequestButton(
 }
 
 @Composable
+internal fun RoundCoachNoteRequestButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, LearnerBlue.copy(alpha = 0.45f)),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = LearnerBlueContainer.copy(alpha = 0.45f),
+            contentColor = LearnerBlue
+        ),
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .testTag("request_round_coach_note")
+    ) {
+        Text(
+            text = "ملاحظة المعلّم 💡",
+            style = MaterialTheme.typography.labelLarge,
+            color = LearnerBlue,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
 internal fun ComprehensionQuestionCard(
     questionIndex: Int,
     question: ComprehensionQuestion,

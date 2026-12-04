@@ -79,6 +79,8 @@ import java.io.File
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
+internal const val COACH_NOTE_BUSY_AR = "المدرّب مشغول دلوقتي، جرّب تاني بعد شوية."
+
 enum class ReadingStep(val index: Int, val labelAr: String) {
     LISTEN(0, "استمع"),
     READ(1, "اقرأ"),
@@ -788,10 +790,6 @@ class ReadingViewModel(
                 )
             }
 
-            val settings = state.settings
-            if (settings.aiEnabled && settings.hasApiKey && state.coachFeedback == null && !state.isLoadingCoach) {
-                requestCoachFeedbackInternal(story, flaggedWords, settings.modelsConfig.coachModel)
-            }
         }
     }
 
@@ -2267,6 +2265,10 @@ class ReadingViewModel(
     }
 
     fun retryCoachFeedback() {
+        requestCoachFeedback()
+    }
+
+    fun requestCoachFeedback() {
         val state = _uiState.value
         val story = state.story ?: return
         val settings = state.settings
@@ -2303,17 +2305,14 @@ class ReadingViewModel(
                     if (clean.isNotEmpty()) resolvedMsg = clean
                     else resolvedErr = "لم تصل توصية واضحة من المدرّب الذكي."
                 },
-                onFailure = { err ->
-                    resolvedErr = err.message?.takeIf { it.isNotBlank() }
-                        ?: "تعذّر تحميل توصية المدرّب الذكي حاليًا."
-                }
+                onFailure = { resolvedErr = COACH_NOTE_BUSY_AR }
             )
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-            resolvedErr = "انتهت مهلة تحميل توصية المدرّب الذكي."
+            resolvedErr = COACH_NOTE_BUSY_AR
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
-            resolvedErr = "تعذّر تحميل توصية المدرّب الذكي حاليًا."
+            resolvedErr = COACH_NOTE_BUSY_AR
         } finally {
             _uiState.update { cur ->
                 cur.copy(

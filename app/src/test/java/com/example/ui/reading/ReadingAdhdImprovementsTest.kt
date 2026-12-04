@@ -76,18 +76,22 @@ class ReadingAdhdImprovementsTest {
         var feedbackResponse: Result<SentenceAiFeedback> = Result.success(
             SentenceAiFeedback(noteAr = "قراءة هادئة وواضحة، أحسنت!")
         ),
+        var coachFeedbackResponse: Result<String> = Result.success("تشجيع لطيف"),
         var ttsDelayMs: Long = 0L,
         var ttsFile: File? = null
     ) : AiProvider {
         var teacherNoteCalls: Int = 0
+        var coachFeedbackCalls: Int = 0
         var lastTeacherNoteSentence: String? = null
         val ttsRequests = mutableListOf<Triple<String, Int, String>>()
 
         override suspend fun transcribeAudio(wavFile: File, modelId: String): Result<String> =
             Result.failure(UnsupportedOperationException())
 
-        override suspend fun generateCoachFeedback(mistakesSummary: String, modelId: String): Result<String> =
-            Result.success("تشجيع لطيف")
+        override suspend fun generateCoachFeedback(mistakesSummary: String, modelId: String): Result<String> {
+            coachFeedbackCalls += 1
+            return coachFeedbackResponse
+        }
 
         override suspend fun generateSentenceReadingFeedback(
             expectedSentence: String,
@@ -339,18 +343,53 @@ class ReadingAdhdImprovementsTest {
         }
     }
 
-    // --- 4. Personal-best baseline captured BEFORE saving new bestWcpm ---
+    @Test
+    fun `requestCoachFeedback shows a child friendly error when provider returns raw server error`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val ai = RecordingAiProvider(
+            coachFeedbackResponse = Result.failure(Exception("HTTP 503 service unavailable"))
+        )
+        val h = createHarness(
+            dataStoreScope = backgroundScope,
+            prefsFileName = "round_coach_note_error.preferences_pb",
+            enableAiWithKey = true,
+            ai = ai
+        )
+        try {
+            advanceUntilIdle()
+            runCurrent()
+            assertTrue(h.vm.uiState.value.settings.aiEnabled)
+            assertTrue(h.vm.uiState.value.settings.hasApiKey)
+
+            h.vm.requestCoachFeedback()
+            advanceUntilIdle()
+            runCurrent()
+
+            val error = h.vm.uiState.value.coachFeedbackError
+            assertEquals(COACH_NOTE_BUSY_AR, error)
+            assertFalse(error.orEmpty().contains("503"))
+            assertFalse(error.orEmpty().any { it.isDigit() })
+            assertEquals(1, ai.coachFeedbackCalls)
+        } finally {
+            h.close()
+        }
+    }
+
+    // --- 4. Round completion and personal-best baseline ---
 
     @Test
-    fun `personal best compares against TextProgressEntity bestWcpm read before saving new speed`() = runTest {
+    fun `round completion compares previous best without automatically requesting a coach note`() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         var nextTranscript = ""
         var nextDurationMs = 4_000L
+        val ai = RecordingAiProvider()
         val h = createHarness(
             dataStoreScope = backgroundScope,
             prefsFileName = "personal_best_vm.preferences_pb",
             textId = "level1_cycling",
             initialRoundIndex = 0,
+            enableAiWithKey = true,
+            ai = ai,
             captureProvider = {
                 ReadingCaptureResult(
                     effectiveMode = SpeechEngineMode.DEVICE,
@@ -368,6 +407,8 @@ class ReadingAdhdImprovementsTest {
         try {
             advanceUntilIdle()
             runCurrent()
+            assertTrue(h.vm.uiState.value.settings.aiEnabled)
+            assertTrue(h.vm.uiState.value.settings.hasApiKey)
 
             // Seed previous best WCPM = 20.0 BEFORE reading sentences in this round
             h.db.textProgressDao().upsert(
@@ -406,6 +447,7 @@ class ReadingAdhdImprovementsTest {
             }
 
             assertEquals(ReadingStep.FINISH, h.vm.uiState.value.currentStep)
+            assertEquals(0, ai.coachFeedbackCalls)
             val pbMessage = h.vm.uiState.value.personalBestMessageAr
             assertNotNull(pbMessage)
             assertTrue(
