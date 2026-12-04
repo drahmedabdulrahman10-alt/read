@@ -35,6 +35,18 @@ data class DictationTargetWord(
 )
 
 object StagedDictationEngine {
+    /** Tip for a wrong syllable order: the word's letter rule does not apply to ordering. */
+    const val ARRANGE_TILES_TIP_AR =
+        "اسمع الكلمة تاني على مهلك، واضغط المقاطع بنفس ترتيب ما بتسمعها (من اليمين للشمال)."
+
+    /** The tip shown after a mistake depends on what the stage asked the child to do. */
+    fun stageMistakeRuleAr(stage: DictationStage, category: DictationCategory): String =
+        if (stage == DictationStage.ARRANGE_TILES) ARRANGE_TILES_TIP_AR else category.ruleAr
+
+    /** An ordering mistake is not a spelling-rule mistake, so it is logged as OTHER. */
+    fun stageMistakeCategory(stage: DictationStage, category: DictationCategory): DictationCategory =
+        if (stage == DictationStage.ARRANGE_TILES) DictationCategory.OTHER else category
+
     const val TATWEEL_CHAR: Char = '\u0640'
     const val TATWEEL: String = "ـ"
 

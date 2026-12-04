@@ -353,13 +353,14 @@ class DictationViewModel(
                     inputMethod = DictationInputMethod.STAGED,
                     expectedWord = target.cleanWord,
                     typedWord = typedValue.ifBlank { "—" },
-                    category = target.category
+                    category = StagedDictationEngine.stageMistakeCategory(ds.currentStage, target.category)
                 )
             }
+            val tip = StagedDictationEngine.stageMistakeRuleAr(ds.currentStage, target.category)
             val feedback = if (!ds.retryUsedForCurrentStage) {
-                StagedFeedback.RetryOnce(target.cleanWord, target.category.ruleAr)
+                StagedFeedback.RetryOnce(target.cleanWord, tip)
             } else {
-                StagedFeedback.MoveOnAfterRetry(target.cleanWord, target.category.ruleAr)
+                StagedFeedback.MoveOnAfterRetry(target.cleanWord, tip)
             }
             _uiState.update { it.copy(staged = ds.copy(feedback = feedback)) }
         }
