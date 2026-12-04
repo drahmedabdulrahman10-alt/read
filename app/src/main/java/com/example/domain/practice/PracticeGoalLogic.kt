@@ -83,8 +83,8 @@ data class WeeklyPracticeProgress(
 )
 
 object PracticeGoalLogic {
-    /** First day the app stored finished rounds (`roundsCompleted`); see commit 025a210. */
-    const val ROUND_TRACKING_START_ISO = "2026-11-20"
+    /** First full day with finished-round tracking (`roundsCompleted`, commit 025a210, installed late on 2026-11-20). */
+    const val ROUND_TRACKING_START_ISO = "2026-11-21"
 
 
     /**
