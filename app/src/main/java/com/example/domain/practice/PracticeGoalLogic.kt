@@ -83,6 +83,9 @@ data class WeeklyPracticeProgress(
 )
 
 object PracticeGoalLogic {
+    /** First day the app stored finished rounds (`roundsCompleted`); see commit 025a210. */
+    const val ROUND_TRACKING_START_ISO = "2026-11-20"
+
 
     /**
      * Splits a story into short reading rounds (default 3 sentences per round).
@@ -157,7 +160,10 @@ object PracticeGoalLogic {
     fun effectiveRoundsForEntity(entity: DailyPracticeEntity): Int {
         val explicit = entity.roundsCompleted.coerceAtLeast(0)
         if (explicit > 0) return explicit
-        // Preserve credit for legacy rows recorded before round tracking existed (~3.5 min/round)
+        // Preserve credit for legacy rows recorded before round tracking existed (~3.5 min/round).
+        // Rows from that day on count finished rounds only: time spent inside an unfinished
+        // round must not mark the daily goal as done.
+        if (entity.dateIso >= ROUND_TRACKING_START_ISO) return 0
         val sec = effectiveSecondsForEntity(entity)
         return if (sec >= 180) (sec / 210).coerceAtLeast(1) else 0
     }

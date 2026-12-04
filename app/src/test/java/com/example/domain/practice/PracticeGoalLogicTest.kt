@@ -361,6 +361,21 @@ class PracticeGoalLogicTest {
     }
 
     @Test
+    fun `time in an unfinished round today does not count as rounds`() {
+        // Found on the tablet: ~11 minutes inside one unfinished lesson showed "3 من 3 جولات".
+        val today = DailyPracticeEntity(
+            dateIso = "2026-12-04",
+            secondsPractised = 660,
+            readingSeconds = 400,
+            dictationSeconds = 260,
+            roundsCompleted = 0
+        )
+        assertEquals(0, PracticeGoalLogic.effectiveRoundsForEntity(today))
+        assertEquals(0, PracticeGoalLogic.aggregateDailyRounds(listOf(today))["2026-12-04"])
+        assertEquals(2, PracticeGoalLogic.effectiveRoundsForEntity(today.copy(roundsCompleted = 2)))
+    }
+
+    @Test
     fun `total rounds bank sums roundsCompleted only grows and is never negative`() {
         assertEquals(0, PracticeGoalLogic.calculateTotalRoundsBank(emptyList()))
         assertEquals("رصيد الجولات: 0", PracticeGoalLogic.formatRoundsBankLabelAr(0))
